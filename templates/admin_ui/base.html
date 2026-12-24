@@ -1,0 +1,20 @@
+{% extends "layouts/app.html" %}
+{% comment %}Socle du back-office : fil d'Ariane « Administration » + en-tête de page (titre, sous-titre, actions).{% endcomment %}
+
+{% block breadcrumb %}
+  <a href="{% url 'admin_client_list' %}" class="text-muted transition-colors hover:text-text">Administration</a>
+  <span class="text-muted" aria-hidden="true">/</span>
+  <span class="text-text">{% block breadcrumb_current %}{% endblock %}</span>
+{% endblock %}
+
+{% block content %}
+  <header class="mb-6 flex flex-wrap items-end justify-between gap-3">
+    <div class="min-w-0">
+      <h1 class="text-2xl font-semibold tracking-tight">{% block page_title %}{% endblock %}</h1>
+      <p class="mt-1 text-[13px] text-muted">{% block page_subtitle %}{% endblock %}</p>
+    </div>
+    <div class="flex shrink-0 flex-wrap items-center gap-2">{% block page_actions %}{% endblock %}</div>
+  </header>
+
+  {% block admin_content %}{% endblock %}
+{% endblock %}

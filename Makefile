@@ -23,7 +23,7 @@ PORT            ?= 8001
 .DEFAULT_GOAL := help
 
 .PHONY: help venv install tools tailwind htmx css watch-css dev migrate migrations \
-        superuser shell test test-cov lint fmt check collectstatic clean
+        superuser shell worker scheduler test test-cov lint fmt check collectstatic clean
 
 help:  ## Affiche cette aide
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -71,6 +71,12 @@ superuser: ## Crée un administrateur (e-mail + mot de passe)
 
 shell: ## Shell Python avec Django chargé
 	$(MANAGE) shell
+
+worker: ## Worker RQ : consomme `default` (sync, verify) et `long` (tick, deploy) — PRD §6.6
+	$(MANAGE) rqworker default long
+
+scheduler: ## Planificateur RQ : sync planifiée des portefeuilles, toutes les 15 min — PRD §6.5
+	$(MANAGE) rqcron config.cron
 
 test: ## Lance la suite pytest
 	$(PYTEST) $(ARGS)

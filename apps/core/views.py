@@ -1,4 +1,4 @@
-"""Vues du socle : la page d'accueil (shell applicatif) et la sonde de santé."""
+"""Vues du socle : la racine (`/` → tableau de bord) et la sonde de santé."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.db import connection
 from django.http import HttpRequest, JsonResponse
-from django.shortcuts import render
+from django.shortcuts import redirect
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
 
@@ -15,8 +15,8 @@ from django.views.decorators.http import require_GET
 @login_required
 @require_GET
 def home(request: HttpRequest):
-    """Tableau de bord. S0 : coquille vide ; les portefeuilles arrivent avec la sync (S1)."""
-    return render(request, "pages/home.html")
+    """`/` ne rend rien : il envoie sur le tableau de bord (PRD §6.9, §5.2.1)."""
+    return redirect("dashboard")
 
 
 def _database_ok() -> bool:

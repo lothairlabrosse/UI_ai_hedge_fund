@@ -1,0 +1,31 @@
+{% extends "admin_ui/base.html" %}
+
+{% block title %}{{ page_title }} · {{ BRAND_NAME }}{% endblock %}
+{% block breadcrumb_current %}
+  <a href="{% url 'admin_client_list' %}" class="hover:text-text">Clients</a>
+  <span class="text-muted" aria-hidden="true">/</span>
+  {{ page_title }}
+{% endblock %}
+{% block page_title %}{{ page_title }}{% endblock %}
+{% block page_subtitle %}{{ page_subtitle }}{% endblock %}
+
+{% block admin_content %}
+  <form method="post" class="card max-w-2xl space-y-4" novalidate>
+    {% csrf_token %}
+
+    {% if form.non_field_errors %}
+      <p class="rounded-input border border-down/40 bg-down/10 px-3 py-2 text-[13px] text-down" role="alert">
+        {% for error in form.non_field_errors %}{{ error }}{% endfor %}
+      </p>
+    {% endif %}
+
+    {% for field in form %}
+      {% include "components/form_field.html" %}
+    {% endfor %}
+
+    <div class="flex items-center gap-2 pt-2">
+      <button type="submit" class="btn-primary">{{ submit_label }}</button>
+      <a href="{{ cancel_url }}" class="btn-ghost">Annuler</a>
+    </div>
+  </form>
+{% endblock %}

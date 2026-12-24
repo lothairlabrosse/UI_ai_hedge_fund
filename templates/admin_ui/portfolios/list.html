@@ -1,0 +1,74 @@
+{% extends "admin_ui/base.html" %}
+
+{% block title %}Portefeuilles · {{ BRAND_NAME }}{% endblock %}
+{% block breadcrumb_current %}Portefeuilles{% endblock %}
+{% block page_title %}Portefeuilles{% endblock %}
+{% block page_subtitle %}Les fonds mappés — slug côté API, client affecté, points synchronisés.{% endblock %}
+
+{% block page_actions %}
+  <a href="{% url 'admin_portfolio_create' %}" class="btn-primary">Nouveau portefeuille</a>
+{% endblock %}
+
+{% block admin_content %}
+  {% if portfolios %}
+    <div class="card overflow-x-auto p-0">
+      <table class="w-full text-left text-[13px]">
+        <caption class="sr-only">Portefeuilles mappés</caption>
+        <thead class="border-b border-border text-[11px] uppercase tracking-[0.06em] text-muted">
+          <tr>
+            <th scope="col" class="px-4 py-2.5 font-semibold">Fonds</th>
+            <th scope="col" class="px-4 py-2.5 font-semibold">Client</th>
+            <th scope="col" class="px-4 py-2.5 font-semibold">Devise</th>
+            <th scope="col" class="px-4 py-2.5 font-semibold">Points</th>
+            <th scope="col" class="px-4 py-2.5 font-semibold">Dernière séance</th>
+            <th scope="col" class="px-4 py-2.5 font-semibold">État</th>
+            <th scope="col" class="px-4 py-2.5 font-semibold"><span class="sr-only">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for portfolio in portfolios %}
+            <tr class="border-b border-border/60 last:border-0 hover:bg-surface-2/60">
+              <td class="px-4 py-3">
+                <a href="{% url 'admin_portfolio_detail' portfolio.name %}" class="font-mono text-[12px] text-text hover:text-accent">{{ portfolio.name }}</a>
+                {% if portfolio.display_name %}<p class="text-[12px] text-muted">{{ portfolio.display_name }}</p>{% endif %}
+              </td>
+              <td class="px-4 py-3">
+                {% if portfolio.client %}
+                  <a href="{% url 'admin_client_detail' portfolio.client.pk %}" class="hover:text-accent">{{ portfolio.client.display_name }}</a>
+                {% else %}
+                  <span class="badge border-warn/40 bg-warn/10 text-warn">non affecté</span>
+                {% endif %}
+              </td>
+              <td class="px-4 py-3 font-mono text-[12px] text-muted">{{ portfolio.base_currency }}</td>
+              <td class="px-4 py-3 font-mono text-[12px] text-muted">{{ portfolio.points_count }}</td>
+              <td class="px-4 py-3 font-mono text-[12px] text-muted">{{ portfolio.last_session|default:"—" }}</td>
+              <td class="px-4 py-3">
+                {% if portfolio.is_active %}
+                  <span class="badge border-up/40 bg-up/10 text-up">actif</span>
+                {% else %}
+                  <span class="badge border-border bg-surface-2 text-muted">inactif</span>
+                {% endif %}
+              </td>
+              <td class="px-4 py-3 text-right">
+                {# Même action que sur la fiche : un Job en file `default`, jamais un GET (PRD §6.5). #}
+                <form method="post" action="{% url 'admin_portfolio_sync' portfolio.name %}">
+                  {% csrf_token %}
+                  <button type="submit" class="btn-ghost px-2 py-1 text-[12px]">Synchroniser</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    {% if free_portfolios %}
+      <p class="mt-3 text-[13px] text-muted">
+        {{ free_portfolios }} portefeuille{{ free_portfolios|pluralize }} non affecté{{ free_portfolios|pluralize }} —
+        à rattacher à un client depuis sa fiche.
+      </p>
+    {% endif %}
+  {% else %}
+    {% include "components/empty_state.html" with icon="◇" title="Aucun portefeuille mappé" body="Créez un mapping : le slug correspond au fonds côté API, le client et la devise se règlent ici." %}
+  {% endif %}
+{% endblock %}

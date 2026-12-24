@@ -162,3 +162,23 @@ class Invitation(models.Model):
 
     def __str__(self) -> str:
         return f"{self.email} · {'acceptée' if self.accepted_at else 'en attente'}"
+
+    @property
+    def is_accepted(self) -> bool:
+        return self.accepted_at is not None
+
+    @property
+    def is_expired(self) -> bool:
+        return self.expires_at <= timezone.now()
+
+    @property
+    def is_pending(self) -> bool:
+        """Encore utilisable : ni acceptée, ni expirée (annuler = faire expirer)."""
+        return not self.is_accepted and not self.is_expired
+
+    @property
+    def state(self) -> str:
+        """`accepted` · `expired` · `pending` — l'état affiché dans le back-office."""
+        if self.is_accepted:
+            return "accepted"
+        return "expired" if self.is_expired else "pending"

@@ -194,3 +194,8 @@ class Job(models.Model):
 
     def __str__(self) -> str:
         return f"{self.get_kind_display()} · {self.get_status_display()} (#{self.pk})"
+
+    @property
+    def is_finished(self) -> bool:
+        """Vrai dès que le worker a rendu son verdict (`ok` ou `error`) : le suivi s'arrête."""
+        return self.status in {self.Status.OK, self.Status.ERROR}

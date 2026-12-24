@@ -1,0 +1,12 @@
+Bonjour,
+
+Un accès à {{ brand_name }} vient d'être créé pour l'adresse {{ email }}.
+
+Choisissez votre mot de passe en suivant ce lien (usage unique, valable jusqu'au {{ expires_at|date:"j F Y à H:i" }}) :
+
+{{ link }}
+
+Si vous n'êtes pas à l'origine de cette demande, ignorez cet e-mail : le lien expirera de lui-même.
+
+— {{ brand_name }}
+Simulateur éducatif — aucune recommandation d'investissement.

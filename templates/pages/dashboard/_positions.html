@@ -1,0 +1,66 @@
+{% load ui %}
+{% comment %}
+Fragment #positions (PRD §5.2.1) : le livre de la dernière session. Les en-têtes trient
+côté serveur (`?sort=&dir=`) ; le lien reste valable sans JavaScript (page complète) et
+HTMX remplace le fragment seul quand il est disponible.
+{% endcomment %}
+<section id="positions" class="card" aria-labelledby="titre-positions">
+  <header class="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+    <h2 id="titre-positions" class="text-sm font-semibold">Positions</h2>
+    {% if rows %}
+      <p class="font-mono text-[11px] text-muted">
+        séance du {{ last_session }} · liquidités {{ cash_weight|pct }}
+      </p>
+    {% endif %}
+  </header>
+
+  {% if rows %}
+    <div class="overflow-x-auto">
+      <table class="w-full text-[13px]">
+        <caption class="sr-only">Positions de la dernière session : parts, cours, valeur, poids, variation et contribution</caption>
+        <thead>
+          <tr class="border-b border-border text-[11px] uppercase tracking-[0.06em] text-muted">
+            {% for column in columns %}
+              <th
+                scope="col"
+                class="whitespace-nowrap px-2 py-2 font-semibold {% if column.align == 'right' %}text-right{% else %}text-left{% endif %}"
+                aria-sort="{% if column.arrow == '▼' %}descending{% elif column.arrow == '▲' %}ascending{% else %}none{% endif %}">
+                <a
+                  class="hover:text-text"
+                  href="{% url 'dashboard' %}?period={{ period }}&amp;sort={{ column.key }}&amp;dir={{ column.next }}"
+                  hx-get="{% url 'dashboard_positions' %}?period={{ period }}&amp;sort={{ column.key }}&amp;dir={{ column.next }}"
+                  hx-target="#positions"
+                  hx-swap="outerHTML">{{ column.label }}{% if column.arrow %} <span aria-hidden="true">{{ column.arrow }}</span>{% endif %}</a>
+              </th>
+            {% endfor %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+            <tr class="border-b border-border/50 last:border-0 hover:bg-surface-2">
+              <td class="whitespace-nowrap px-2 py-2">
+                <span class="font-mono">{{ row.ticker }}</span>
+                <span class="badge {% if row.side == 'long' %}border-up/40 bg-up/10 text-up{% else %}border-down/40 bg-down/10 text-down{% endif %}">{{ row.side|upper }}</span>
+              </td>
+              <td class="px-2 py-2 text-right font-mono">{{ row.shares|num:"0" }}</td>
+              <td class="px-2 py-2 text-right font-mono">{{ row.mark|money:currency }}</td>
+              <td class="px-2 py-2 text-right font-mono">{{ row.value|money:currency }}</td>
+              <td class="px-2 py-2">
+                <div class="flex items-center justify-end gap-2">
+                  <span class="hidden h-1.5 w-16 overflow-hidden rounded-full bg-surface-2 sm:block" aria-hidden="true">
+                    <span class="block h-full rounded-full bg-accent" style="width: {{ row.bar|floatformat:0 }}%"></span>
+                  </span>
+                  <span class="font-mono">{{ row.weight|pct }}</span>
+                </div>
+              </td>
+              <td class="px-2 py-2 text-right font-mono {% if row.change|delta_dir == 'up' %}text-up{% elif row.change|delta_dir == 'down' %}text-down{% else %}text-muted{% endif %}">{{ row.change|delta }}</td>
+              <td class="px-2 py-2 text-right font-mono">{{ row.contribution|delta }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    {% include "components/empty_state.html" with title="Aucune position ouverte" body="Le fonds est en liquidités sur la dernière session — rien à répartir." %}
+  {% endif %}
+</section>

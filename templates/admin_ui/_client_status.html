@@ -1,0 +1,8 @@
+{# Pastille de statut d'un compte client : actif / invité (invitation en cours) / désactivé. #}
+{% if client.is_active %}
+  <span class="badge border-up/40 bg-up/10 text-up">actif</span>
+{% elif invited %}
+  <span class="badge border-warn/40 bg-warn/10 text-warn">invité</span>
+{% else %}
+  <span class="badge border-border bg-surface-2 text-muted">désactivé</span>
+{% endif %}

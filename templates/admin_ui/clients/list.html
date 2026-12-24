@@ -1,0 +1,76 @@
+{% extends "admin_ui/base.html" %}
+
+{% block title %}Clients · {{ BRAND_NAME }}{% endblock %}
+{% block breadcrumb_current %}Clients{% endblock %}
+{% block page_title %}Clients{% endblock %}
+{% block page_subtitle %}{{ total }} compte{{ total|pluralize }} client{{ total|pluralize }} — invitation, activation, portefeuille.{% endblock %}
+
+{% block page_actions %}
+  <a href="{% url 'admin_client_create' %}" class="btn-primary">Nouveau client</a>
+{% endblock %}
+
+{% block admin_content %}
+  <form method="get" action="{% url 'admin_client_list' %}" class="mb-4 flex flex-wrap items-center gap-2" role="search">
+    <label for="q" class="sr-only">Rechercher un client</label>
+    <input id="q" name="q" type="search" value="{{ query }}" placeholder="Nom, société ou e-mail…" class="input max-w-xs">
+
+    <label for="status" class="sr-only">Statut</label>
+    <select id="status" name="status" class="input w-auto">
+      {% for key, label in status_filters %}
+        <option value="{{ key }}"{% if key == status %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+
+    <button type="submit" class="btn-ghost">Filtrer</button>
+    {% if query or status %}
+      <a href="{% url 'admin_client_list' %}" class="text-[13px] text-muted hover:text-text">Réinitialiser</a>
+    {% endif %}
+  </form>
+
+  {% if clients %}
+    <div class="card overflow-x-auto p-0">
+      <table class="w-full text-left text-[13px]">
+        <caption class="sr-only">Comptes clients, du plus récemment invité au plus ancien</caption>
+        <thead class="border-b border-border text-[11px] uppercase tracking-[0.06em] text-muted">
+          <tr>
+            <th scope="col" class="px-4 py-2.5 font-semibold">Client</th>
+            <th scope="col" class="px-4 py-2.5 font-semibold">Statut</th>
+            <th scope="col" class="px-4 py-2.5 font-semibold">Portefeuille</th>
+            <th scope="col" class="px-4 py-2.5 font-semibold">Dernière connexion</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for client in clients %}
+            <tr class="border-b border-border/60 last:border-0 hover:bg-surface-2/60">
+              <td class="px-4 py-3">
+                <a href="{% url 'admin_client_detail' client.pk %}" class="font-medium text-text hover:text-accent">{{ client.display_name }}</a>
+                <p class="font-mono text-[11px] text-muted">{{ client.email }}</p>
+              </td>
+              <td class="px-4 py-3">
+                {% include "admin_ui/_client_status.html" with invited=client.has_pending_invitation %}
+              </td>
+              <td class="px-4 py-3 font-mono text-[12px] text-muted">
+                {% if client.portfolio %}
+                  <a href="{% url 'admin_portfolio_detail' client.portfolio.name %}" class="hover:text-text">{{ client.portfolio.name }}</a>
+                {% else %}
+                  —
+                {% endif %}
+              </td>
+              <td class="px-4 py-3 font-mono text-[12px] text-muted">
+                {% if client.last_login %}{{ client.last_login|date:"d/m/Y H:i" }}{% else %}jamais{% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    {% include "components/pagination.html" %}
+  {% else %}
+    {% if query or status %}
+      {% include "components/empty_state.html" with icon="⌕" title="Aucun client ne correspond" body="Ajustez la recherche ou le filtre de statut." %}
+    {% else %}
+      {% include "components/empty_state.html" with icon="+" title="Aucun client pour l'instant" body="Créez le premier compte client : il naît inactif et reçoit une invitation valable 72 h." %}
+    {% endif %}
+  {% endif %}
+{% endblock %}

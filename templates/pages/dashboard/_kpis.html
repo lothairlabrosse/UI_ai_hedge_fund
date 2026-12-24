@@ -1,0 +1,16 @@
+{% load charts %}
+{% comment %}
+Fragment #kpis (PRD §5.2.1, §7.6) : les cartes se rafraîchissent seules toutes les 30 s,
+onglet visible seulement. La vue ne lit que la base — aucune requête vers l'API.
+{% endcomment %}
+<section
+  id="kpis"
+  class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3"
+  aria-label="Indicateurs clés"
+  hx-get="{% url 'dashboard_kpis' %}?period={{ period }}"
+  hx-trigger="every 30s [document.visibilityState=='visible']"
+  hx-swap="outerHTML">
+  {% for kpi in kpis %}
+    {% include "components/kpi_card.html" %}
+  {% endfor %}
+</section>

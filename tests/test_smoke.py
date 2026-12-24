@@ -59,6 +59,14 @@ def test_anonymous_visitor_is_sent_to_the_login_page(client):
     assert response.headers["Location"].startswith(reverse("login"))
 
 
+def test_home_redirects_to_the_dashboard(client, client_user):
+    client.force_login(client_user)
+    response = client.get(reverse("home"))
+
+    assert response.status_code == 302
+    assert response.headers["Location"] == reverse("dashboard")
+
+
 def test_logout_requires_post(client, admin_user):
     client.force_login(admin_user)
 
@@ -71,7 +79,7 @@ def test_logout_requires_post(client, admin_user):
 
 def test_admin_sees_the_shell_and_the_admin_section(client, admin_user):
     client.force_login(admin_user)
-    response = client.get(reverse("home"))
+    response = client.get(reverse("home"), follow=True)
 
     assert response.status_code == 200
     body = response.content.decode()
@@ -83,7 +91,7 @@ def test_admin_sees_the_shell_and_the_admin_section(client, admin_user):
 
 def test_client_does_not_see_the_admin_section(client, client_user):
     client.force_login(client_user)
-    body = client.get(reverse("home")).content.decode()
+    body = client.get(reverse("home"), follow=True).content.decode()
 
     assert "Camille" in body
     assert "Administration" not in body

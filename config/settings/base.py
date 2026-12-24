@@ -26,6 +26,7 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "django.contrib.humanize",
+    "django_rq",
     # Applications du projet (une par domaine métier).
     "apps.core",
     "apps.accounts",
@@ -141,5 +142,24 @@ HEDGE_FUND_API_TOKEN = env("HEDGE_FUND_API_TOKEN", "")
 HEDGE_FUND_API_WRITE = env_bool("HEDGE_FUND_API_WRITE", False)
 HEDGE_FUND_API_TIMEOUT = env_int("HEDGE_FUND_API_TIMEOUT", 5)
 HEDGE_FUND_API_JOB_TIMEOUT = env_int("HEDGE_FUND_API_JOB_TIMEOUT", 900)
+
+# --- Files de jobs (django-rq, PRD §6.6) ------------------------------------
+# `default` : lectures (sync, verify) — deux GET, quelques secondes.
+# `long` : écritures lentes (tick, deploy — appels LLM), délai plafonné par
+# `HEDGE_FUND_API_JOB_TIMEOUT` (900 s par défaut).
+# Consommation : `python manage.py rqworker default long` (+ `manage.py rqcron
+# config.cron` pour le planifié). Sans `REDIS_URL`, l'application démarre quand même :
+# seule la mise en file échoue (le `Job` passe en `error`, jamais une 500).
+RQ_QUEUES = {
+    "default": {"URL": REDIS_URL or "redis://127.0.0.1:6379/0", "DEFAULT_TIMEOUT": 300},
+    "long": {
+        "URL": REDIS_URL or "redis://127.0.0.1:6379/0",
+        "DEFAULT_TIMEOUT": HEDGE_FUND_API_JOB_TIMEOUT,
+    },
+}
+
+# --- Planificateur (rq.cron via `manage.py rqcron config.cron`, PRD §6.5) ----
+# Période de la synchronisation planifiée, en secondes : 15 min par défaut.
+SCHEDULER_SYNC_INTERVAL = env_int("SCHEDULER_SYNC_INTERVAL", 15 * 60)
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"

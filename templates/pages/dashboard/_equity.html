@@ -1,0 +1,76 @@
+{% load ui charts %}
+{% comment %}
+Fragment #equity (PRD §5.2.1, §7.5) : NAV normalisée base 100 face à l'indice, puis le
+drawdown en sous-graphe. La courbe est un SVG calculé côté serveur (aucun CDN, aucune
+JS) ; les mêmes séries partent en JSON pour la couche graphique JS à venir, et un
+tableau repliable sert d'alternative accessible.
+{% endcomment %}
+<section id="equity" class="card" aria-labelledby="titre-courbe">
+  <header class="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+    <h2 id="titre-courbe" class="text-sm font-semibold">
+      Valeur liquidative vs {{ benchmark|default:"indice de référence" }}
+    </h2>
+    {% if has_history %}
+      <p class="font-mono text-[11px] text-muted">
+        base 100 · fonds {{ window_return|delta }} · {{ benchmark }} {{ benchmark_return|delta }}
+      </p>
+    {% endif %}
+  </header>
+
+  {% if has_history %}
+    <svg
+      viewBox="0 0 600 200"
+      preserveAspectRatio="none"
+      class="h-56 w-full"
+      role="img"
+      aria-label="Valeur liquidative normalisée base 100 comparée à l'indice de référence">
+      <polygon points="{% area_points nav_series 600 200 chart_bounds %}" class="fill-accent/10" />
+      <polyline points="{% line_points nav_series 600 200 chart_bounds %}" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" class="text-accent" />
+      <polyline points="{% line_points benchmark_series 600 200 chart_bounds %}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 4" vector-effect="non-scaling-stroke" class="text-muted" />
+    </svg>
+
+    <div class="mt-4">
+      <p class="mb-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">Drawdown depuis le plus haut</p>
+      <svg
+        viewBox="0 0 600 64"
+        preserveAspectRatio="none"
+        class="h-16 w-full text-down"
+        role="img"
+        aria-label="Drawdown de la valeur liquidative depuis son plus haut">
+        <polygon points="{% area_points drawdown_series 600 64 drawdown_bounds %}" class="fill-down/10" />
+        <polyline points="{% line_points drawdown_series 600 64 drawdown_bounds %}" fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke" />
+      </svg>
+    </div>
+
+    <details class="mt-4 text-[13px]">
+      <summary class="cursor-pointer text-muted hover:text-text">Voir les données</summary>
+      <div class="mt-2 overflow-x-auto">
+        <table class="w-full font-mono text-[12px]">
+          <caption class="sr-only">Séries normalisées base 100, 24 dernières sessions de la période</caption>
+          <thead class="text-muted">
+            <tr class="border-b border-border">
+              <th scope="col" class="py-1.5 text-left font-medium">Session</th>
+              <th scope="col" class="py-1.5 text-right font-medium">NAV</th>
+              <th scope="col" class="py-1.5 text-right font-medium">{{ benchmark|default:"Indice" }}</th>
+              <th scope="col" class="py-1.5 text-right font-medium">Drawdown</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in curve|slice:"-24:" %}
+              <tr class="border-b border-border/50 last:border-0">
+                <td class="py-1.5 text-left">{{ item.session }}</td>
+                <td class="py-1.5 text-right">{{ item.nav|num:2 }}</td>
+                <td class="py-1.5 text-right">{{ item.benchmark|num:2 }}</td>
+                <td class="py-1.5 text-right">{{ item.drawdown|pct }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+
+    {{ curve|json_script:"chart-equity" }}
+  {% else %}
+    {% include "components/empty_state.html" with title="Pas encore assez d'historique" body="Les points apparaissent après chaque session clôturée — la courbe se dessine dès le deuxième point. Rien à déclencher de votre côté." %}
+  {% endif %}
+</section>

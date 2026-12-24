@@ -13,7 +13,7 @@
 
     <nav class="mt-7 flex flex-1 flex-col gap-1" aria-label="Sections">
       <p class="px-2 pb-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">Pilotage</p>
-      <a href="{% url 'home' %}" class="nav-link nav-link-active" aria-current="page">Tableau de bord</a>
+      <a href="{% url 'dashboard' %}" class="nav-link nav-link-active" aria-current="page">Tableau de bord</a>
       <span class="nav-link nav-link-disabled" aria-disabled="true">Portefeuilles</span>
 
       <p class="mt-5 px-2 pb-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">Marché</p>
@@ -21,13 +21,23 @@
 
       {% if request.user.is_admin_role %}
         <p class="mt-5 px-2 pb-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">Administration</p>
-        <span class="nav-link nav-link-disabled" aria-disabled="true">Clients</span>
+        <a
+          href="{% url 'admin_client_list' %}"
+          class="nav-link{% if active_section == 'clients' %} nav-link-active{% endif %}"
+          {% if active_section == 'clients' %}aria-current="page"{% endif %}>Clients</a>
+        <a
+          href="{% url 'admin_portfolio_list' %}"
+          class="nav-link{% if active_section == 'portfolios' %} nav-link-active{% endif %}"
+          {% if active_section == 'portfolios' %}aria-current="page"{% endif %}>Portefeuilles</a>
         <span class="nav-link nav-link-disabled" aria-disabled="true">Mandats</span>
-        <span class="nav-link nav-link-disabled" aria-disabled="true">Journal d'audit</span>
+        <a
+          href="{% url 'admin_audit_list' %}"
+          class="nav-link{% if active_section == 'audit' %} nav-link-active{% endif %}"
+          {% if active_section == 'audit' %}aria-current="page"{% endif %}>Journal d'audit</a>
       {% endif %}
     </nav>
 
-    <p class="mt-4 border-t border-border px-2 pt-3 font-mono text-[11px] text-muted">v{{ APP_VERSION }} · S0</p>
+    <p class="mt-4 border-t border-border px-2 pt-3 font-mono text-[11px] text-muted">v{{ APP_VERSION }} · S1</p>
   </aside>
 
   <div class="flex min-w-0 flex-1 flex-col">

@@ -1,0 +1,48 @@
+{% extends "layouts/app.html" %}
+{% comment %}
+Tableau de bord client (PRD §5.2.1) — lecture seule : la fraîcheur est affichée
+(`last_synced_at`), jamais déclenchée. Aucun bouton d'action ici : le client ne
+synchronise pas, ne ticke pas.
+{% endcomment %}
+
+{% block title %}{% if portfolio %}{{ portfolio.display_name|default:portfolio.name }}{% else %}Tableau de bord{% endif %} · {{ BRAND_NAME }}{% endblock %}
+{% block breadcrumb %}{% if portfolio %}{{ portfolio.display_name|default:portfolio.name }}{% else %}Tableau de bord{% endif %}{% endblock %}
+
+{% block content %}
+  {% if not portfolio %}
+    {% include "components/empty_state.html" with title="Aucun portefeuille rattaché" body="Votre compte n'est associé à aucun portefeuille pour l'instant. Un administrateur doit effectuer le rattachement : rien à faire de votre côté." %}
+  {% else %}
+    <header class="mb-6 flex flex-wrap items-end justify-between gap-3">
+      <div>
+        <h1 class="text-2xl font-semibold tracking-tight">{{ portfolio.display_name|default:portfolio.name }}</h1>
+        <p class="mt-1 text-[13px] text-muted">
+          {% if last_session %}Dernière session : <span class="font-mono">{{ last_session }}</span> · {% endif %}
+          {% if portfolio.last_synced_at %}synchronisé il y a {{ portfolio.last_synced_at|timesince }}{% else %}jamais synchronisé{% endif %}
+        </p>
+      </div>
+
+      <nav class="flex items-center gap-1 rounded-btn border border-border bg-surface p-1" aria-label="Période">
+        {% for code, label in periods %}
+          <a
+            href="{% url 'dashboard' %}?period={{ code }}"
+            class="rounded-input px-2.5 py-1 text-[12px] transition-colors duration-150 {% if code == period %}bg-surface-2 font-medium text-text{% else %}text-muted hover:text-text{% endif %}"
+            {% if code == period %}aria-current="true"{% endif %}>{{ label }}</a>
+        {% endfor %}
+      </nav>
+    </header>
+
+    {% if not has_points %}
+      {% include "components/empty_state.html" with title="Pas encore d'historique" body="Les points du ledger apparaissent après chaque session clôturée et sa synchronisation. Le tableau de bord se remplira tout seul : aucune action de votre côté." %}
+    {% else %}
+      {% include "pages/dashboard/_kpis.html" %}
+
+      <div class="mt-4">
+        {% include "pages/dashboard/_equity.html" %}
+      </div>
+
+      <div class="mt-4">
+        {% include "pages/dashboard/_positions.html" %}
+      </div>
+    {% endif %}
+  {% endif %}
+{% endblock %}

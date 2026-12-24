@@ -1,0 +1,88 @@
+{% extends "admin_ui/base.html" %}
+
+{% block title %}Journal d'audit · {{ BRAND_NAME }}{% endblock %}
+{% block breadcrumb_current %}Journal d'audit{% endblock %}
+{% block page_title %}Journal d'audit{% endblock %}
+{% block page_subtitle %}
+  {{ total }} action{{ total|pluralize }} tracée{{ total|pluralize }} — qui a fait quoi, sur quoi, depuis quelle IP. Lecture seule.
+{% endblock %}
+
+{% block admin_content %}
+  <form method="get" action="{% url 'admin_audit_list' %}" class="mb-4 flex flex-wrap items-end gap-2" role="search">
+    <div>
+      <label for="filtre-action" class="label">Action</label>
+      <select id="filtre-action" name="action" class="input w-auto">
+        <option value="">Toutes</option>
+        {% for action in actions %}
+          <option value="{{ action }}"{% if action == filters.action %} selected{% endif %}>{{ action }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div>
+      <label for="filtre-acteur" class="label">Auteur</label>
+      <select id="filtre-acteur" name="actor" class="input w-auto">
+        <option value="">Tous</option>
+        <option value="system"{% if filters.actor == "system" %} selected{% endif %}>système (sans utilisateur)</option>
+        {% for actor in actors %}
+          <option value="{{ actor.pk }}"{% if filters.actor == actor.pk|stringformat:"s" %} selected{% endif %}>{{ actor.email }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div>
+      <label for="filtre-cible" class="label">Type de cible</label>
+      <select id="filtre-cible" name="target" class="input w-auto">
+        <option value="">Tous</option>
+        {% for target in targets %}
+          <option value="{{ target }}"{% if target == filters.target %} selected{% endif %}>{{ target }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <button type="submit" class="btn-ghost">Filtrer</button>
+    {% if filtered %}
+      <a href="{% url 'admin_audit_list' %}" class="pb-2 text-[13px] text-muted hover:text-text">Réinitialiser</a>
+    {% endif %}
+  </form>
+
+  {% if entries %}
+    <div class="card overflow-x-auto p-0">
+      <table class="w-full text-left text-[13px]">
+        <caption class="sr-only">Entrées du journal d'audit, de la plus récente à la plus ancienne</caption>
+        <thead class="border-b border-border text-[11px] uppercase tracking-[0.06em] text-muted">
+          <tr>
+            <th scope="col" class="px-4 py-2.5 font-semibold">Quand</th>
+            <th scope="col" class="px-4 py-2.5 font-semibold">Action</th>
+            <th scope="col" class="px-4 py-2.5 font-semibold">Auteur</th>
+            <th scope="col" class="px-4 py-2.5 font-semibold">Cible</th>
+            <th scope="col" class="px-4 py-2.5 font-semibold">IP</th>
+            <th scope="col" class="px-4 py-2.5 font-semibold">Détail</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for entry in entries %}
+            <tr class="border-b border-border/60 last:border-0 align-top hover:bg-surface-2/60">
+              <td class="whitespace-nowrap px-4 py-3 font-mono text-[12px] text-muted">{{ entry.created_at|date:"d/m/Y H:i:s" }}</td>
+              <td class="px-4 py-3 font-mono text-[12px] text-text">{{ entry.action }}</td>
+              <td class="px-4 py-3">
+                {% if entry.actor %}{{ entry.actor.email }}{% else %}<span class="text-muted">système</span>{% endif %}
+              </td>
+              <td class="px-4 py-3 font-mono text-[12px] text-muted">
+                {% if entry.target_type %}{{ entry.target_type }}#{{ entry.target_id }}{% else %}—{% endif %}
+              </td>
+              <td class="px-4 py-3 font-mono text-[12px] text-muted">{{ entry.ip|default:"—" }}</td>
+              <td class="px-4 py-3 font-mono text-[11px] text-muted">
+                {% if entry.detail %}{{ entry.detail }}{% else %}—{% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    {% include "components/pagination.html" %}
+  {% else %}
+    {% include "components/empty_state.html" with icon="▤" title="Aucune entrée" body="Le journal consigne chaque action d'administration : invitation, activation, affectation de portefeuille…" %}
+  {% endif %}
+{% endblock %}

@@ -1,0 +1,16 @@
+{# Pagination sobre : précédent / suivant + position (PRD §7.4). `page_obj` vient d'une ListView paginée. #}
+{% if is_paginated %}
+  <nav class="mt-4 flex items-center justify-between gap-3" aria-label="Pagination">
+    {% if page_obj.has_previous %}
+      <a href="{% querystring page=page_obj.previous_page_number %}" class="btn-ghost" rel="prev">Précédent</a>
+    {% else %}
+      <span class="btn-ghost pointer-events-none opacity-40">Précédent</span>
+    {% endif %}
+    <span class="font-mono text-[12px] text-muted">page {{ page_obj.number }} / {{ page_obj.paginator.num_pages }}</span>
+    {% if page_obj.has_next %}
+      <a href="{% querystring page=page_obj.next_page_number %}" class="btn-ghost" rel="next">Suivant</a>
+    {% else %}
+      <span class="btn-ghost pointer-events-none opacity-40">Suivant</span>
+    {% endif %}
+  </nav>
+{% endif %}

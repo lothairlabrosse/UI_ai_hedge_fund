@@ -1,6 +1,7 @@
 """Racine des routes.
 
-/                 shell applicatif (tableau de bord, S1)
+/                 redirection vers /dashboard/ (`apps.core`)
+/dashboard/…      tableau de bord client + fragments HTMX (`apps.portfolios`)
 /login/ /logout/  authentification (`apps.accounts`)
 /healthz          sonde de santé (UptimeRobot, Docker healthcheck)
 /admin/…          back-office sur mesure (`apps.admin_ui`)
@@ -17,6 +18,7 @@ from django.urls import include, path
 urlpatterns = [
     path("django-admin/", admin.site.urls),
     path("", include("apps.core.urls")),
+    path("", include("apps.portfolios.urls")),
     path("", include("apps.accounts.urls")),
     path("admin/", include("apps.admin_ui.urls")),
     path("tournoi/", include("apps.tournament.urls")),

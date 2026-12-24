@@ -1,0 +1,163 @@
+{% extends "admin_ui/base.html" %}
+
+{% block title %}{{ client.display_name }} · {{ BRAND_NAME }}{% endblock %}
+{% block breadcrumb_current %}<a href="{% url 'admin_client_list' %}" class="hover:text-text">Clients</a><span class="text-muted" aria-hidden="true">/</span>{{ client.display_name }}{% endblock %}
+{% block page_title %}{{ client.display_name }}{% endblock %}
+{% block page_subtitle %}<span class="font-mono">{{ client.email }}</span> · {% include "admin_ui/_client_status.html" with invited=is_invited %}{% endblock %}
+
+{% block page_actions %}
+  <a href="{% url 'admin_client_update' client.pk %}" class="btn-ghost">Modifier</a>
+  {% if client.is_active %}
+    <form method="post" action="{% url 'admin_client_deactivate' client.pk %}">
+      {% csrf_token %}
+      <button type="submit" class="btn-ghost">Désactiver</button>
+    </form>
+  {% elif client.has_usable_password %}
+    <form method="post" action="{% url 'admin_client_activate' client.pk %}">
+      {% csrf_token %}
+      <button type="submit" class="btn-primary">Réactiver</button>
+    </form>
+  {% endif %}
+{% endblock %}
+
+{% block admin_content %}
+  <div class="grid gap-4 lg:grid-cols-3">
+    <div class="flex flex-col gap-4 lg:col-span-2">
+      {# --- Portefeuille affecté (un client = un portefeuille, PRD §8.2) --- #}
+      <section class="card" aria-labelledby="titre-portefeuille">
+        <h2 id="titre-portefeuille" class="text-sm font-semibold">Portefeuille</h2>
+
+        {% if portfolio %}
+          <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <a href="{% url 'admin_portfolio_detail' portfolio.name %}" class="font-mono text-[13px] text-text hover:text-accent">{{ portfolio.name }}</a>
+              <p class="text-[12px] text-muted">
+                {{ portfolio.base_currency }} · {{ portfolio.points_count }} point{{ portfolio.points_count|pluralize }} en base
+                {% if not portfolio.is_active %}· <span class="text-warn">inactif</span>{% endif %}
+              </p>
+            </div>
+            <form method="post" action="{% url 'admin_client_remove_portfolio' client.pk %}">
+              {% csrf_token %}
+              <button type="submit" class="btn-ghost">Retirer</button>
+            </form>
+          </div>
+        {% else %}
+          <p class="mt-1 text-[13px] text-muted">Aucun portefeuille affecté : ce client ne voit rien dans son espace.</p>
+        {% endif %}
+
+        <form method="post" action="{% url 'admin_client_assign_portfolio' client.pk %}" class="mt-4 space-y-3 border-t border-border pt-4">
+          {% csrf_token %}
+          {% if assign_form.fields.portfolio.queryset %}
+            {% for field in assign_form %}
+              {% include "components/form_field.html" %}
+            {% endfor %}
+            <button type="submit" class="btn-primary">{% if portfolio %}Remplacer / affecter{% else %}Affecter ce portefeuille{% endif %}</button>
+          {% else %}
+            <p class="text-[13px] text-muted">
+              Aucun portefeuille libre. Créez un mapping d'abord :
+              <a href="{% url 'admin_portfolio_create' %}" class="text-accent hover:underline">nouveau portefeuille</a>.
+            </p>
+          {% endif %}
+        </form>
+      </section>
+
+      {# --- Invitations --- #}
+      <section class="card" aria-labelledby="titre-invitations">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="titre-invitations" class="text-sm font-semibold">Invitations</h2>
+          <div class="flex flex-wrap items-center gap-2">
+            {% if pending_invitation %}
+              <form method="post" action="{% url 'admin_client_resend_invitation' client.pk %}">
+                {% csrf_token %}
+                <button type="submit" class="btn-ghost">Renvoyer l'invitation</button>
+              </form>
+              <form method="post" action="{% url 'admin_client_cancel_invitation' client.pk %}">
+                {% csrf_token %}
+                <button type="submit" class="btn-ghost">Annuler l'invitation</button>
+              </form>
+            {% endif %}
+          </div>
+        </div>
+
+        {% if invitations %}
+          <ul class="mt-3 divide-y divide-border text-[13px]">
+            {% for invitation in invitations %}
+              <li class="flex flex-wrap items-center justify-between gap-2 py-2">
+                <span class="font-mono text-[12px] text-muted">créée le {{ invitation.created_at|date:"d/m/Y H:i" }}</span>
+                {% if invitation.state == "accepted" %}
+                  <span class="badge border-up/40 bg-up/10 text-up">acceptée le {{ invitation.accepted_at|date:"d/m/Y" }}</span>
+                {% elif invitation.state == "expired" %}
+                  <span class="badge border-border bg-surface-2 text-muted">expirée / annulée</span>
+                {% else %}
+                  <span class="badge border-warn/40 bg-warn/10 text-warn">en attente · expire le {{ invitation.expires_at|date:"d/m/Y H:i" }}</span>
+                {% endif %}
+              </li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <p class="mt-2 text-[13px] text-muted">Aucune invitation pour ce client.</p>
+        {% endif %}
+      </section>
+
+      {# --- Journal d'audit de ce client --- #}
+      <section class="card" aria-labelledby="titre-activite">
+        <div class="flex items-center justify-between gap-2">
+          <h2 id="titre-activite" class="text-sm font-semibold">Activité récente</h2>
+          <a href="{% url 'admin_audit_list' %}?target=user" class="text-[12px] text-muted hover:text-text">Tout le journal</a>
+        </div>
+        {% if audit_entries %}
+          <ul class="mt-3 divide-y divide-border text-[13px]">
+            {% for entry in audit_entries %}
+              <li class="flex flex-wrap items-center justify-between gap-2 py-2">
+                <span class="font-mono text-[12px] text-text">{{ entry.action }}</span>
+                <span class="font-mono text-[12px] text-muted">{{ entry.created_at|date:"d/m/Y H:i" }} · {% if entry.actor %}{{ entry.actor.email }}{% else %}système{% endif %}</span>
+              </li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <p class="mt-2 text-[13px] text-muted">Aucune action tracée pour ce client.</p>
+        {% endif %}
+      </section>
+    </div>
+
+    <div class="flex flex-col gap-4">
+      <section class="card" aria-labelledby="titre-compte">
+        <h2 id="titre-compte" class="text-sm font-semibold">Compte</h2>
+        <dl class="mt-3 space-y-2 text-[13px]">
+          <div class="flex justify-between gap-3"><dt class="text-muted">Rôle</dt><dd>{{ client.get_role_display }}</dd></div>
+          <div class="flex justify-between gap-3"><dt class="text-muted">Créé le</dt><dd class="font-mono text-[12px]">{{ client.date_joined|date:"d/m/Y H:i" }}</dd></div>
+          <div class="flex justify-between gap-3"><dt class="text-muted">Invité le</dt><dd class="font-mono text-[12px]">{% if client.profile.invited_at %}{{ client.profile.invited_at|date:"d/m/Y H:i" }}{% else %}—{% endif %}</dd></div>
+          <div class="flex justify-between gap-3"><dt class="text-muted">Activé le</dt><dd class="font-mono text-[12px]">{% if client.profile.activated_at %}{{ client.profile.activated_at|date:"d/m/Y H:i" }}{% else %}—{% endif %}</dd></div>
+          <div class="flex justify-between gap-3"><dt class="text-muted">Dernière connexion</dt><dd class="font-mono text-[12px]">{% if client.last_login %}{{ client.last_login|date:"d/m/Y H:i" }}{% else %}jamais{% endif %}</dd></div>
+          <div class="flex justify-between gap-3"><dt class="text-muted">2FA</dt><dd>{% if client.two_factor_enabled %}activée{% else %}non{% endif %}</dd></div>
+        </dl>
+      </section>
+
+      <section class="card" aria-labelledby="titre-dossier">
+        <h2 id="titre-dossier" class="text-sm font-semibold">Dossier client</h2>
+        <dl class="mt-3 space-y-2 text-[13px]">
+          <div class="flex justify-between gap-3"><dt class="text-muted">Société</dt><dd>{{ client.profile.company|default:"—" }}</dd></div>
+          <div class="flex justify-between gap-3"><dt class="text-muted">Téléphone</dt><dd class="font-mono text-[12px]">{{ client.profile.phone|default:"—" }}</dd></div>
+        </dl>
+        {% if client.profile.notes %}
+          <p class="mt-3 whitespace-pre-line rounded-input border border-border bg-surface-2 px-3 py-2 text-[13px] text-muted">{{ client.profile.notes }}</p>
+        {% endif %}
+      </section>
+
+      <section class="card border-down/30" aria-labelledby="titre-zone-sensible">
+        <h2 id="titre-zone-sensible" class="text-sm font-semibold text-down">Zone sensible</h2>
+        <p class="mt-1 text-[13px] text-muted">
+          La suppression efface le compte, le dossier et les invitations. Le portefeuille, lui, reste (non affecté).
+        </p>
+        <details class="mt-3">
+          <summary class="cursor-pointer text-[13px] text-down hover:underline">Supprimer ce client…</summary>
+          <form method="post" action="{% url 'admin_client_delete' client.pk %}" class="mt-3">
+            {% csrf_token %}
+            <p class="mb-2 text-[13px] text-muted">Action irréversible — le journal d'audit garde la trace de la suppression.</p>
+            <button type="submit" class="btn-ghost border-down/40 text-down hover:bg-down/10 hover:text-down">Confirmer la suppression</button>
+          </form>
+        </details>
+      </section>
+    </div>
+  </div>
+{% endblock %}

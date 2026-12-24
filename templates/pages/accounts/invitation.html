@@ -1,0 +1,79 @@
+{% extends "layouts/auth.html" %}
+
+{% block title %}Activer votre accès · {{ BRAND_NAME }}{% endblock %}
+
+{% block card %}
+  {% if state == "pending" %}
+    <header class="mb-6">
+      <h1 class="text-xl font-semibold tracking-tight text-text">Activer votre accès</h1>
+      <p class="mt-1 text-[13px] text-muted">
+        Choisissez votre mot de passe pour <span class="font-mono text-text">{{ email }}</span>.
+        Le lien reste valable jusqu'au {{ invitation.expires_at|date:"j F Y à H:i" }}.
+      </p>
+    </header>
+
+    {% if form.errors %}
+      <p class="mb-5 rounded-input border border-down/40 bg-down/10 px-3 py-2 text-[13px] text-down" role="alert">
+        Le mot de passe n'a pas été accepté — voir les messages ci-dessous.
+      </p>
+    {% endif %}
+
+    <form method="post" action="{% url 'invitation_accept' token %}" class="space-y-4" novalidate>
+      {% csrf_token %}
+
+      <div>
+        <label for="{{ form.new_password1.id_for_label }}" class="mb-1.5 block text-[13px] font-medium text-muted">
+          {{ form.new_password1.label }}
+        </label>
+        <input
+          id="{{ form.new_password1.id_for_label }}"
+          name="{{ form.new_password1.html_name }}"
+          type="password"
+          autocomplete="new-password"
+          autofocus
+          required
+          {% if form.new_password1.errors %}aria-describedby="mdp-erreur"{% endif %}
+          class="input">
+        {% for error in form.new_password1.errors %}
+          <p id="mdp-erreur" class="mt-1.5 text-xs text-down">{{ error }}</p>
+        {% endfor %}
+        <p class="mt-1.5 text-xs text-muted">12 caractères minimum, ni trop courant, ni trop proche de votre e-mail.</p>
+      </div>
+
+      <div>
+        <label for="{{ form.new_password2.id_for_label }}" class="mb-1.5 block text-[13px] font-medium text-muted">
+          {{ form.new_password2.label }}
+        </label>
+        <input
+          id="{{ form.new_password2.id_for_label }}"
+          name="{{ form.new_password2.html_name }}"
+          type="password"
+          autocomplete="new-password"
+          required
+          {% if form.new_password2.errors %}aria-describedby="confirmation-erreur"{% endif %}
+          class="input">
+        {% for error in form.new_password2.errors %}
+          <p id="confirmation-erreur" class="mt-1.5 text-xs text-down">{{ error }}</p>
+        {% endfor %}
+      </div>
+
+      <button type="submit" class="btn-primary mt-2 w-full">Définir mon mot de passe</button>
+    </form>
+  {% else %}
+    <header class="mb-4">
+      <h1 class="text-xl font-semibold tracking-tight text-text">
+        {% if state == "accepted" %}Invitation déjà utilisée{% elif state == "expired" %}Lien expiré{% else %}Lien invalide{% endif %}
+      </h1>
+      <p class="mt-1 text-[13px] leading-relaxed text-muted">
+        {% if state == "accepted" %}
+          Ce lien a déjà servi : votre compte est actif, connectez-vous avec votre mot de passe.
+        {% elif state == "expired" %}
+          Ce lien d'invitation a expiré (72 h) ou a été annulé. Demandez à votre interlocuteur de vous en renvoyer un.
+        {% else %}
+          Ce lien d'invitation n'existe pas. Vérifiez l'adresse reçue par e-mail, ou demandez une nouvelle invitation.
+        {% endif %}
+      </p>
+    </header>
+    <a href="{% url 'login' %}" class="btn-primary w-full">Aller à la connexion</a>
+  {% endif %}
+{% endblock %}

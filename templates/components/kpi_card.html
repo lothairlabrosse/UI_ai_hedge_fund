@@ -1,0 +1,35 @@
+{% load ui charts %}
+{% comment %}
+Carte KPI (PRD §7.4) : libellé, valeur en mono 24 px, pastille de delta, sparkline,
+note de bas de carte. `kpi.kind` décide du formatage (`money`, `delta`, `pct`,
+`exposure`) ; la devise est celle du portefeuille, jamais codée en dur.
+{% endcomment %}
+<article class="card flex flex-col gap-2">
+  <p class="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">{{ kpi.label }}</p>
+
+  <p class="flex flex-wrap items-baseline gap-2">
+    <span class="font-mono text-2xl leading-none tracking-tight">
+      {% if kpi.kind == "money" %}{{ kpi.value|money:currency }}
+      {% elif kpi.kind == "delta" %}{{ kpi.value|delta }}
+      {% elif kpi.kind == "pct" %}{{ kpi.value|pct }}
+      {% elif kpi.kind == "exposure" %}{{ kpi.gross|pct }}<span class="text-muted"> / </span>{{ kpi.net|pct }}
+      {% else %}{{ kpi.value }}{% endif %}
+    </span>
+
+    {% if kpi.delta is not None %}
+      {% with direction=kpi.delta|delta_dir %}
+        <span class="badge {% if direction == 'up' %}border-up/40 bg-up/10 text-up{% elif direction == 'down' %}border-down/40 bg-down/10 text-down{% else %}border-border bg-surface-2 text-muted{% endif %}">{{ kpi.delta|delta }}</span>
+      {% endwith %}
+    {% endif %}
+  </p>
+
+  {% if kpi.spark %}
+    <svg viewBox="0 0 120 32" preserveAspectRatio="none" class="h-8 w-full text-accent" role="img" aria-label="Tendance sur la période">
+      <polyline points="{% line_points kpi.spark 120 32 %}" fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke" />
+    </svg>
+  {% endif %}
+
+  {% if kpi.note or kpi.note_value is not None %}
+    <p class="text-[11px] text-muted">{{ kpi.note }}{% if kpi.note_value is not None %}{% if kpi.note_kind == "money" %}{{ kpi.note_value|money:currency }}{% else %}{{ kpi.note_value|pct }}{% endif %}{% endif %}</p>
+  {% endif %}
+</article>
