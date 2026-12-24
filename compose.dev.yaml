@@ -1,0 +1,41 @@
+# Dépendances de développement (facultatives) : Postgres 17 + Redis 7.
+#
+#   docker compose -f compose.dev.yaml up -d
+#   DATABASE_URL=postgres://portfolio:portfolio@localhost:5432/portfolio \
+#     REDIS_URL=redis://localhost:6379/0 make dev
+#
+# Sans ces services, l'application tourne telle quelle sur sqlite + cache mémoire.
+# L'API ai-hedge-fund n'est pas définie ici : elle se lance depuis son dépôt
+# (`uvicorn hedge_fund.api.app:app --port 8000`) et l'UI la joint via HEDGE_FUND_API_URL.
+name: ui-hedge-fund-dev
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: portfolio
+      POSTGRES_USER: portfolio
+      POSTGRES_PASSWORD: portfolio
+    ports:
+      - "5432:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U portfolio -d portfolio"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  db-data:

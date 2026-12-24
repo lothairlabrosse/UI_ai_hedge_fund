@@ -1,0 +1,60 @@
+{% extends "layouts/auth.html" %}
+
+{% block title %}Connexion · {{ BRAND_NAME }}{% endblock %}
+
+{% block card %}
+  <header class="mb-6">
+    <h1 class="text-xl font-semibold tracking-tight text-text">Connexion</h1>
+    <p class="mt-1 text-[13px] text-muted">Accédez à votre portefeuille.</p>
+  </header>
+
+  {% if form.non_field_errors %}
+    <p class="mb-5 rounded-input border border-down/40 bg-down/10 px-3 py-2 text-[13px] text-down" role="alert">
+      Adresse e-mail ou mot de passe incorrect.
+    </p>
+  {% endif %}
+
+  <form method="post" action="{% url 'login' %}" class="space-y-4" novalidate>
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ next }}">
+
+    <div>
+      <label for="{{ form.username.id_for_label }}" class="mb-1.5 block text-[13px] font-medium text-muted">
+        Adresse e-mail
+      </label>
+      <input
+        id="{{ form.username.id_for_label }}"
+        name="{{ form.username.html_name }}"
+        type="email"
+        value="{{ form.username.value|default:'' }}"
+        autocomplete="email"
+        autofocus
+        required
+        aria-describedby="{% if form.username.errors %}email-erreur{% endif %}"
+        class="input"
+        placeholder="vous@exemple.com">
+      {% for error in form.username.errors %}
+        <p id="email-erreur" class="mt-1.5 text-xs text-down">{{ error }}</p>
+      {% endfor %}
+    </div>
+
+    <div>
+      <label for="{{ form.password.id_for_label }}" class="mb-1.5 block text-[13px] font-medium text-muted">
+        Mot de passe
+      </label>
+      <input
+        id="{{ form.password.id_for_label }}"
+        name="{{ form.password.html_name }}"
+        type="password"
+        autocomplete="current-password"
+        required
+        {% if form.password.errors %}aria-describedby="mdp-erreur"{% endif %}
+        class="input">
+      {% for error in form.password.errors %}
+        <p id="mdp-erreur" class="mt-1.5 text-xs text-down">{{ error }}</p>
+      {% endfor %}
+    </div>
+
+    <button type="submit" class="btn-primary mt-2 w-full">Se connecter</button>
+  </form>
+{% endblock %}

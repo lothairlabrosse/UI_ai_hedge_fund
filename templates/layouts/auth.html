@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% comment %}Layout des écrans d'authentification : carte centrée 400 px sur fond dégradé (PRD §7.3).{% endcomment %}
+
+{% block body %}
+<div class="auth-glow relative flex min-h-screen flex-col items-center justify-center px-4 py-10">
+  <main id="contenu" class="relative w-full max-w-[400px]">
+    <div class="mb-7 flex flex-col items-center gap-3">
+      <span class="flex size-11 items-center justify-center rounded-card border border-border bg-surface shadow-card" aria-hidden="true">
+        {% include "components/brand_mark.html" %}
+      </span>
+      <span class="text-base font-semibold tracking-tight">{{ BRAND_NAME }}</span>
+    </div>
+
+    <div class="rounded-card border border-border bg-surface p-6 shadow-card sm:p-7">
+      {% block card %}{% endblock %}
+    </div>
+
+    <p class="mt-6 text-center text-xs leading-relaxed text-muted">
+      Accès privé, invitation uniquement.<br>
+      Simulateur éducatif — aucune recommandation d'investissement.
+    </p>
+  </main>
+</div>
+{% endblock %}

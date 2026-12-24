@@ -1,0 +1,24 @@
+{% load static %}<!DOCTYPE html>
+<html lang="fr" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="robots" content="noindex, nofollow">
+  <title>{% block title %}{{ BRAND_NAME }}{% endblock %}</title>
+
+  <link rel="icon" href="{% static 'img/favicon.svg' %}" type="image/svg+xml">
+  <link rel="preload" href="{% static 'fonts/InterVariable.woff2' %}" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="{% static 'fonts/JetBrainsMonoVariable.woff2' %}" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="{% static 'dist/app.css' %}">
+
+  {# Le thème est posé avant le premier rendu : pas de flash clair → sombre. #}
+  <script src="{% static 'js/theme.js' %}"></script>
+  <script src="{% static 'vendor/htmx.min.js' %}" defer></script>
+  <script src="{% static 'js/app.js' %}" defer></script>
+</head>
+<body class="min-h-screen bg-bg font-sans text-sm text-text antialiased" hx-boost="true">
+  <a href="#contenu" class="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-input focus:bg-accent focus:px-3 focus:py-2 focus:text-sm focus:text-accent-contrast">{# Lien d'évitement clavier #}Aller au contenu</a>
+  {% block body %}{% endblock %}
+</body>
+</html>
