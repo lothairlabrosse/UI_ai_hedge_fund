@@ -15,10 +15,17 @@ make install          # .venv + dépendances (dev) + Tailwind CLI + CSS compilé
 cp .env.example .env  # facultatif : sans .env, on tourne sur sqlite + cache mémoire
 make superuser        # un compte administrateur (e-mail + mot de passe)
 make dev              # http://localhost:8001/
+make worker           # facultatif : consomme la file des jobs (Redis requis, PRD §6.6)
+make scheduler        # facultatif : planificateur, sync des portefeuilles toutes les 15 min
 ```
 
 Sans Postgres ni Redis, rien d'autre n'est nécessaire : `DATABASE_URL` vide → `db.sqlite3`,
-`REDIS_URL` vide → cache mémoire. Pour s'approcher de la prod :
+`REDIS_URL` vide → cache mémoire. Le bouton « Synchroniser maintenant » du back-office a,
+lui, besoin de Redis (`make worker` dans un second terminal) : sans worker, le `Job` reste
+`en file` et la carte « Synchro » le signale au bout d'une minute. La sync planifiée, elle,
+demande les deux processus : `make scheduler` empile le lot toutes les 15 min, `make worker`
+le joue (un seul `scheduler` à la fois — chacun tient son propre calendrier en mémoire).
+Pour s'approcher de la prod :
 
 ```bash
 docker compose -f compose.dev.yaml up -d       # Postgres 17 + Redis 7
@@ -39,24 +46,27 @@ Prérequis : Python ≥ 3.12 (le `.venv` partagé du dépôt parent convient), `
 | `make test-cov` | pytest + couverture `apps/` et `config/` |
 | `make lint` | `ruff check`, `ruff format --check`, `manage.py check`, `makemigrations --check` |
 | `make css` / `make watch-css` | compile `static/src/app.css` → `static/dist/app.css` |
+| `make worker` | `rqworker default long` : le worker des jobs admin (PRD §6.6) |
+| `make scheduler` | `rqcron config.cron` : le planificateur (`rq.cron`), sync des portefeuilles toutes les 15 min (PRD §6.5) |
 | `make collectstatic` | statiques de production (`staticfiles/`, WhiteNoise) |
 | `make clean` | caches, couverture, statiques collectées |
 
-Le CSS compilé est versionné : `make css` n'est nécessaire qu'après modification des
-templates, de `static/src/app.css` ou des tokens.
+Le CSS compilé n'est **pas** versionné (`static/dist/` est ignoré) : `make css` est
+nécessaire après modification des templates, de `static/src/app.css` ou des tokens —
+sans lui, une classe nouvelle n'existe pas dans la feuille servie.
 
 ## Arborescence
 
 ```
-config/            settings (base / dev / prod), env, logging, urls, wsgi, asgi
+config/            settings (base / dev / prod), env, logging, urls, cron (planificateur), wsgi, asgi
 apps/core/         shell, /healthz, registre des devises (currencies.py), filtres de formatage (templatetags/ui.py)
 apps/accounts/     User (e-mail = identifiant), ClientProfile, Invitation
-apps/portfolios/   Portfolio, LedgerPoint, SyncRun, Job ; client API et sync en S1
+apps/portfolios/   Portfolio, LedgerPoint, SyncRun, Job ; client API, sync, jobs (django-rq), scheduler, metrics, SVG et tableau de bord
 apps/admin_ui/     back-office sur mesure /admin/… (S1)
 apps/tournament/   espace tournoi /tournoi/… (S2)
 templates/         base.html, layouts/{app,auth}.html, components/, pages/
 static/src/        app.css (tokens Midnight + composants Tailwind 4)
-static/dist/       app.css compilé et versionné
+static/dist/       app.css compilé par `make css` (généré, ignoré par git)
 static/fonts/      Inter 4.1 et JetBrains Mono 2.304 (woff2 variables, self-hostés)
 static/vendor/     htmx 2.0.11 (épinglé)
 tests/             pytest-django (smoke S0, filtres de format, modèles et contraintes)
@@ -73,10 +83,11 @@ Tout passe par l'environnement (`.env` chargé au démarrage, voir `config/env.p
 | `DJANGO_ALLOWED_HOSTS` | `localhost,127.0.0.1,[::1]` | **obligatoire** en prod |
 | `DJANGO_CSRF_TRUSTED_ORIGINS` | vide | **obligatoire** en prod (https://…) |
 | `DATABASE_URL` | sqlite `db.sqlite3` | Postgres en prod |
-| `REDIS_URL` | vide (LocMemCache) | Redis en prod |
+| `REDIS_URL` | vide (LocMemCache ; files rq sur `redis://127.0.0.1:6379/0`) | Redis en prod (cache + files `default`/`long`) |
 | `HEDGE_FUND_API_URL` | `http://127.0.0.1:8000` | API ai-hedge-fund (réseau interne) |
 | `HEDGE_FUND_API_TOKEN` | vide | jeton `Authorization: Bearer <token>` de l'API |
 | `HEDGE_FUND_API_WRITE` | `false` | les routes d'écriture (`deploy`, `tick`, `halt`, `resume`) sont servies par l'API |
+| `SCHEDULER_SYNC_INTERVAL` | `900` | période (s) de la sync planifiée, lue par `make scheduler` |
 | `BRAND_NAME` | `Portfolio` | placeholder en attendant la marque (PRD Q7) |
 | `SENTRY_DSN` | vide | supervision (prod) |
 
@@ -118,8 +129,48 @@ devises (USD/EUR) et filtres de formatage, Makefile, compose de dev, tests de fu
   (`UNIQUE(portfolio, session)`), `SyncRun`, `Job`, `ClientProfile`, `Invitation`
   (jeton haché, +72 h), `AuditLog` — enregistrés dans `/django-admin/` en attendant le
   back-office ; tests de contraintes dans `tests/test_*_models.py` ;
-- à venir : client API (`apps/portfolios/api_client.py`), `manage.py sync_portfolios`,
-  invitation et mot de passe oublié, tableau de bord (KPI, courbe, positions), back-office
-  clients & portefeuilles (actions sync/tick/halt/resume en `Job`).
+- ✅ comptes clients : invitation par e-mail (jeton haché, +72 h, page d'acceptation
+  200/404/410), activation, désactivation (sessions révoquées, invitation en attente annulée),
+  suppression (profil et invitations purgés, audit conservé) — `apps/accounts/`,
+  `tests/test_invitations.py` ;
+- ✅ back-office `/admin/…` : liste et fiche client, mapping des portefeuilles et affectation
+  (un client = un portefeuille), journal d'audit filtrable et paginé — `apps/admin_ui/`,
+  `tests/test_admin_ui.py` ;
+- ✅ synchronisation : client httpx + pydantic de l'API (`apps/portfolios/api_client.py` :
+  Bearer, erreurs typées, GET réessayés une fois) et `manage.py sync_portfolios`
+  (`--portfolio`, `--verify`) — ledger incrémental `?since=`, écriture idempotente des
+  `LedgerPoint`, `SyncRun` `ok`/`partial`/`error`, contrôle de la chaîne d'empreintes et
+  du nombre de sessions — `apps/portfolios/sync.py`, `tests/test_api_client.py`,
+  `tests/test_sync.py` ;
+- ✅ tableau de bord client `/dashboard/` (lecture seule) : 6 cartes KPI (NAV, P&L total,
+  P&L de la dernière session, drawdown, exposition brute/nette, liquidités) avec delta et
+  sparkline, courbe NAV vs indice normalisée base 100 + sous-graphe drawdown, table des
+  positions triable côté serveur (LONG/SHORT, poids, Δ séance, contribution), sélecteur de
+  période `1M · 3M · 6M · YTD · 1A · Tout`, fraîcheur « synchronisé il y a … », états vides
+  soignés ; fragments HTMX (`/dashboard/kpis/` rafraîchi toutes les 30 s, `…/equity/`,
+  `…/positions/`) qui ne lisent que la base — `apps/portfolios/metrics.py` (calculs purs),
+  `apps/portfolios/svg.py` (géométrie SVG rendue serveur), `apps/portfolios/views.py`,
+  `tests/test_metrics.py`, `tests/test_dashboard.py` ;
+- ✅ « Synchroniser maintenant » (bouton admin, PRD §5.1.3 / §6.5) : `POST
+  /admin/portefeuilles/<slug>/synchroniser/` (jamais un GET) crée un `Job` en file
+  `default`, l'audite (`job.sync.requested`) et revient sur la fiche ; le worker
+  (`make worker`) exécute `apps.portfolios.jobs.run_sync` — la même `sync_portfolio` que
+  le planifié, avec vérification de la chaîne — puis clôt le `Job` (`ok`/`error`,
+  `result`, `finished_at`). La carte « Synchro » se re-rend toutes les 2 s via
+  `/admin/jobs/<id>/` tant que le job tourne, signale l'absence de worker après 60 s et
+  refuse d'empiler deux syncs sur le même portefeuille — `apps/portfolios/jobs.py`,
+  `templates/admin_ui/jobs/`, réglages `RQ_QUEUES` dans `config/settings/base.py`,
+  `tests/test_jobs.py` ;
+- ✅ sync planifiée (PRD §6.5, déclencheur a) : `make scheduler` lance `manage.py rqcron
+  config.cron` — le planificateur intégré à RQ (`rq.cron`, pas de paquet `rq-scheduler` à
+  ajouter) empile `apps.portfolios.scheduler.sync_pending_portfolios` sur `default` toutes
+  les `SCHEDULER_SYNC_INTERVAL` secondes (15 min) ; le worker synchronise les portefeuilles
+  `is_active` + `auto_sync` avec `verify_chain=False`, ne laisse que des `SyncRun` (pas de
+  `Job`, pas d'acteur, pas d'audit), saute un portefeuille qu'un job admin tient déjà et
+  n'interrompt pas le lot sur un échec — `config/cron.py`, `apps/portfolios/scheduler.py`,
+  `tests/test_scheduler.py` ;
+- à venir : mot de passe oublié, actions tick/halt/resume/deploy en `Job` depuis le
+  back-office, vérification quotidienne de la chaîne d'empreintes, couche graphique JS
+  (Lightweight Charts / ECharts) et donut d'allocation.
 
 **S2** — tournoi, 2FA, journal d'audit, exports ; **S3** — durcissement et mise en ligne.

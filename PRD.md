@@ -137,6 +137,8 @@ Légende : **P0** = indispensable v1 (MVP) · **P1** = v1 si possible · **P2** 
 
 Chaque action est **confirmée**, **journalisée** (`AuditLog`) et **exécutée par un compte de service** (le token vit dans l'environnement du worker, jamais dans le navigateur).
 
+- **État : ✅ Synchroniser (S1), le reste à venir** — `POST /admin/portefeuilles/<slug>/synchroniser/` (`http_method_names = ["post"]`, 405 sur GET, 403 pour un client) crée un `Job(kind=sync, status=queued, requested_by=admin)`, l'empile sur `default`, journalise `job.sync.requested` (cible = le job) puis redirige sur la fiche. **Aucun appel API dans la requête** : `apps/portfolios/jobs.py::run_sync` (worker) construit le client, appelle `sync_portfolio(..., verify_chain=True)` et clôt le `Job` (`ok`/`error`, `message`, `result = {sync_run, sync_status, points_added}`, `finished_at`). Garde-fou : un portefeuille dont la sync est `queued`/`running` n'en reçoit pas une seconde (message, pas de doublon). File injoignable (Redis muet) → `Job` en `error` avec la raison, jamais une 500. Suivi : `/admin/jobs/<id>/` re-rend la carte « Synchro » (`templates/admin_ui/jobs/_sync_card.html`), `hx-get` toutes les 2 s tant que le job n'est pas fini, puis s'arrête de lui-même ; au-delà de 60 s en `queued`, la carte dit qu'aucun worker ne consomme la file. `tests/test_jobs.py` (18 tests). Reste : tick, halt, resume, deploy, et la « Vérification du ledger » comme action dédiée (aujourd'hui `verify_chain=True` à chaque sync admin).
+
 #### 5.1.4 Mandates & palette — P1
 
 - **Liste des mandates** (`GET /api/paper/mandates`) : nom, chemin, valide/erreur (message), aperçu YAML repliable.
@@ -206,6 +208,8 @@ Tri serveur (colonnes) ; les positions nulles ne sont pas affichées ; état vid
 **Critères d'acceptation**
 - TTFB HTML < 400 ms avec cache chaud ; LCP < 1,5 s ; page fonctionnelle avec 0 point de ledger (état vide) ;
 - si l'API est indisponible : bandeau « données en cache du … » + dégradation gracieuse (pas de 500).
+
+**État : ✅ livré (S1)** — `apps/portfolios/metrics.py` (calculs purs : période, rendements, drawdown, exposition, lignes de positions, tri), `apps/portfolios/svg.py` + `apps/portfolios/templatetags/charts.py` (courbe, aire, drawdown et sparklines en **SVG rendu serveur** — aucun CDN, aucune JS ; les séries partent aussi dans `<script type="application/json" id="chart-equity">` pour la couche Lightweight Charts / ECharts à venir), `apps/portfolios/views.py` + `urls.py` (`/dashboard/`, fragments `/dashboard/kpis/`, `/dashboard/equity/`, `/dashboard/positions/`), gabarits `templates/pages/dashboard/…` et `components/kpi_card.html` ; `/` redirige sur `/dashboard/`. Tests : `tests/test_metrics.py`, `tests/test_dashboard.py`. Écarts assumés : le capital du mandat n'étant pas stocké, « P&L total » part du premier point du ledger ; la répartition (donut ECharts), la décision en attente (`pending`), la dernière activité (`fills`) et le bandeau risque (seuils du mandate) attendent leurs champs côté API/modèle.
 
 #### 5.2.2 Détail & historique du portefeuille — `/portfolios/<name>/` — P0
 
@@ -277,6 +281,8 @@ Tri serveur (colonnes) ; les positions nulles ne sont pas affichées ; état vid
 - Réessais : GET uniquement, 2 essais (backoff 200 ms) sur erreur réseau/5xx ; aucune reprise automatique sur POST.
 - **Mapping d'erreurs** typé : `ApiUnavailable`, `ApiUnauthorized (401)`, `ApiNotFound (404)`, `ApiConflict (409)`, `ApiValidation (422, detail)` — converti en messages UX (voir §5.1.3) et en codes HTTP Django (503/404/409/422).
 - Modèles (pydantic v2) miroir des schémas FastAPI : `FundSummary`, `FundDetail`, `MandateEntry`, `StrategyEntry`, `AnalystEntry`, `SessionInfo`, `SessionDetail`, `TickerView`, `Trade`, `JournalRow`, `LeaderEntry`, `LedgerPoint`, `LedgerResponse`, `LedgerSessionView`.
+
+**État : ✅ lectures en place (S1)** — `apps/portfolios/api_client.py` : `HedgeFundClient` (Bearer, timeout lecture / connect 2 s, GET réessayés une fois, `ApiUnavailable`/`ApiUnauthorized`/`ApiNotFound`/`ApiConflict`/`ApiValidation`), `health()`, `list_funds()`, `get_fund()`, `get_ledger(since=)` ; schémas `FundSummary`, `FundsResponse`, `FundDetail`, `LedgerPoint`, `LedgerResponse` (`extra="ignore"` : l'API peut élargir son contrat). 21 tests dans `tests/test_api_client.py` (`respx`). Restent les écritures (`tick`, `halt`, `resume`, `deploy`), les mandates et le tournoi — livrés avec les jobs admin et l'espace tournoi.
 
 | Endpoint API | Méthode client | Utilisé par |
 |---|---|---|
@@ -415,16 +421,18 @@ pour chaque Portfolio actif (auto_sync=True) :
   5. SyncRun(status, points_added) + Portfolio.last_synced_at
 ```
 
-- **Déclencheurs** — **tous côté admin / serveur, jamais côté client** : (a) `rq-scheduler` toutes les 15 min (ou cron système), (b) bouton admin « Synchroniser maintenant » → `Job` en file `default`. Une vue client ne déclenche **rien** : elle lit la base et affiche la fraîcheur (`last_synced_at`). (Variante écartée : sync au premier affichage d'un dashboard — elle donnerait au client la main sur le rythme des appels API.)
+- **Déclencheurs** — **tous côté admin / serveur, jamais côté client** : (a) planificateur RQ (`rq.cron`, `manage.py rqcron config.cron`) toutes les 15 min (ou cron système), (b) bouton admin « Synchroniser maintenant » → `Job` en file `default`. Une vue client ne déclenche **rien** : elle lit la base et affiche la fraîcheur (`last_synced_at`). (Variante écartée : sync au premier affichage d'un dashboard — elle donnerait au client la main sur le rythme des appels API.)
 - **Bootstrap** : `manage.py ensure_admin` (crée le compte admin depuis `DJANGO_ADMIN_EMAIL` / `DJANGO_ADMIN_PASSWORD` ou invite), `manage.py sync_portfolios` initial.
 - **Idempotence** : une même session ré-ingérée ne crée pas de doublon (`UNIQUE(portfolio, session)`), `points_added` reflète les nouveautés.
+- **État : ✅ en place (S1)** — `apps/portfolios/sync.py` (`sync_portfolio`, `chain_break`, `pending_portfolios`) et `apps/portfolios/management/commands/sync_portfolios.py` (`--portfolio` répétable, `--verify`, `CommandError` si un portefeuille échoue) ; 18 tests dans `tests/test_sync.py`. Une API muette ou refusante donne un `SyncRun` en `error` sans toucher `last_synced_at` ; une chaîne rompue (`--verify`) ou un ledger plus court que `sessions` côté API donne `partial` (points écrits quand même). Déclencheur (b) livré : le bouton admin « Synchroniser maintenant » → `Job` en file `default` exécuté par le worker (`apps/portfolios/jobs.py::run_sync`, `verify_chain=True`, `tests/test_jobs.py`). Déclencheur (a) livré : le planificateur de RQ (`rq.cron`, livré avec django-rq 4.3 / RQ 3 — **pas** de dépendance `rq-scheduler` à ajouter) déclaré dans `config/cron.py` et lancé par `make scheduler` (`manage.py rqcron config.cron`) ; il empile `apps/portfolios/scheduler.py::sync_pending_portfolios` sur `default` toutes les `SCHEDULER_SYNC_INTERVAL` secondes (900 s). La tâche ne laisse que des `SyncRun` (pas de `Job`, pas d'acteur, pas d'audit), `verify_chain=False`, saute un portefeuille qu'un job admin est en train de synchroniser et n'interrompt pas le lot sur un échec ; `tests/test_scheduler.py`.
 
 ### 6.6 Jobs asynchrones (django-rq)
 
 - **Files** : `default` (sync, verify) · `long` (tick, deploy — appels LLM longs, timeout 900 s).
-- **Processus** : `python manage.py rqworker default long` (conteneur `worker`), `python manage.py rqscheduler` (conteneur `scheduler`) — ou `rqworker-pool`.
+- **Processus** : `python manage.py rqworker default long` (conteneur `worker`), `python manage.py rqcron config.cron` (conteneur `scheduler`) — ou `rqworker-pool`. Le planificateur est `rq.cron` (intégré à RQ 3 / django-rq 4, un seul processus à la fois) : `rq-scheduler` n'est pas utilisé.
 - **Suivi UI** : chaque action crée un `Job` ; le template admin fait un `hx-get` toutes les 2 s sur `/admin/jobs/<id>/` qui renvoie un fragment (spinner → résultat/erreur) ; rafraîchit le panneau fonds à la fin.
 - **Sécurité des jobs** : le worker seul détient `HEDGE_FUND_API_TOKEN` ; les vues ne font qu'empiler. Un `409` API = `Job.status = "ok"` avec message neutre ; une `ApiUnavailable` = `status = "error"`, retry manuel proposé.
+- **État : ✅ réglages, planificateur et premier job (S1)** — `INSTALLED_APPS` contient `django_rq`, `RQ_QUEUES` déclare `default` (300 s) et `long` (`HEDGE_FUND_API_JOB_TIMEOUT`, 900 s) sur `REDIS_URL` (à défaut `redis://127.0.0.1:6379/0`) ; `make worker` lance `rqworker default long`, `make scheduler` lance `rqcron config.cron` (planificateur `rq.cron`, une seule instance : chaque processus tient son propre calendrier). Jobs : `run_sync` (voir §5.1.3, `tests/test_jobs.py`) et la sync planifiée (`apps/portfolios/scheduler.py`, `tests/test_scheduler.py`). Restent les jobs tick/halt/resume/deploy et la tâche quotidienne de vérification de la chaîne.
 - **Option auto-tick** (P2) : tâche planifiée qui appelle `tick` pour les fonds dont la cadence le justifie — désactivée par défaut, activable par portefeuille (`Portfolio.auto_tick`).
 
 ### 6.7 Calculs & métriques (`apps/portfolios/metrics.py`)
@@ -438,6 +446,8 @@ Fonctions pures sur `list[LedgerPoint]` (testables sans DB) :
 - `calendar_returns(points)` (P1) → par mois ;
 - `sharpe(points)` (P2) → annualisé depuis les rendements quotidiens.
 - Cache par (portfolio, période) via Redis ; recalcul si `last_synced_at` change.
+
+**État : ✅ en place (S1)** — `apps/portfolios/metrics.py` : `normalize_period`, `slice_period`, `returns_series`, `total_return`, `benchmark_return`, `session_change`, `normalize`, `equity_series`, `drawdown_series`, `current_drawdown`, `max_drawdown`, `weights`, `cash_weight`, `gross_exposure`, `net_exposure`, `position_rows`, `sort_rows` — pures, testées sans base (`tests/test_metrics.py`). Restent `calendar_returns` (P1), `sharpe` (P2) et le cache Redis par (portefeuille, période).
 
 ### 6.8 Arborescence du dépôt
 
@@ -668,7 +678,7 @@ Conséquences pour le code et les modèles :
 | `caddy` | `caddy:2-alpine` | TLS auto, reverse proxy → `web:8000` | `edge`, `internal` | `caddy_data`, `caddy_config`, `./Caddyfile` |
 | `web` | build `ui_hedge_fund` (target runtime) | gunicorn (3 workers × 2 threads, `--timeout 60`), WhiteNoise | `edge`, `internal` | — |
 | `worker` | même image | `rqworker default long` | `internal` | — |
-| `scheduler` | même image | `rqscheduler` (sync 15 min, purge invitations, backups tasks) | `internal` | — |
+| `scheduler` | même image | `rqcron config.cron` (sync 15 min, purge invitations, backups tasks) | `internal` | — |
 | `db` | `postgres:17-alpine` | base | `internal` | `pgdata` |
 | `redis` | `redis:7-alpine` (`--save 60 1 --appendonly yes`) | cache + files RQ | `internal` | `redisdata` |
 | `api` | image `aihf` (ou build du dépôt parent) `aihf-api --host 0.0.0.0 --write --token …` | FastAPI uvicorn, port 8000 interne | `internal` | `hedge_fund_home:/root/.hedge-fund`, `./ai-hedge-fund/research:/app/research` |
@@ -732,11 +742,11 @@ deploy.yml    workflow_run(build) sur main → SSH deploy@vps :
 
 | Tâche | Où | Fréquence |
 |---|---|---|
-| `sync_portfolios` (tous les fonds actifs) | `rqscheduler` (job périodique) | 15 min |
-| Purge invitations expirées / tokens | `rqscheduler` | quotidien |
+| `sync_portfolios` (tous les fonds actifs) | `rqcron` (job `rq.cron` sur `default`) | 15 min |
+| Purge invitations expirées / tokens | `rqcron` | quotidien |
 | Backup DB + volumes | cron hôte (`deploy/backup.sh`) | quotidien 02:30 |
-| Auto-tick par fonds (P2, opt-in) | `rqscheduler` | selon cadence du fonds |
-| Vérification chaîne hash (P1) | `rqscheduler` | quotidien 23:00 |
+| Auto-tick par fonds (P2, opt-in) | `rqcron` | selon cadence du fonds |
+| Vérification chaîne hash (P1) | `rqcron` | quotidien 23:00 |
 
 ### 9.8 Budget indicatif
 
@@ -899,7 +909,7 @@ SENTRY_DSN=
 
 ```
 django~=5.2            pydantic>=2.7          httpx>=0.27
-psycopg[binary]>=3.2   dj-database-url        django-rq + rq-scheduler
+psycopg[binary]>=3.2   dj-database-url        django-rq + rq (planificateur `rq.cron` inclus)
 redis                  whitenoise            django-csp
 django-axes            django-otp + django-otp-qr
 sentry-sdk[django]     python-decouple (ou django-environ)
