@@ -394,9 +394,15 @@ core.AuditLog                          actor(→User, null), action, target_type
 Notes :
 - **1 client = 1 portefeuille** : `Portfolio.client` est un `OneToOneField(User, null=True, related_name="portfolio")` → contrainte `UNIQUE` en base, un client ne peut être lié qu'à un seul `Portfolio` (`user.portfolio` est une instance, pas une liste). Un `Portfolio` peut rester **non affecté** (`client=None`, visible seulement par l'admin dans `/admin/portfolios/unmapped/`). Réaffecter = changer le `client` du `Portfolio` (l'ancien client perd l'accès au prochain rendu). Les requêtes d'accès se lisent donc sans jointure multiple : `Portfolio.objects.get(client=request.user)`.
 - Les `session` du ledger sont des chaînes triables ISO : `YYYY-MM-DD` (fonds daily) ou `YYYY-MM-DDTHH:MM:SS` (fonds minute) — on stocke la chaîne pour l'ordre, on parse la date pour les axes de graphiques (fuseau `America/New_York`).
-- Montants en `Decimal` (12,4) ou `float` cohérent avec l'API ; `positions`/`marks` en `JSONField`.
+- Montants en `Decimal` (18,4) ou `float` cohérent avec l'API ; `positions`/`marks` en `JSONField`.
 - **Devise** : `base_currency` est la devise du fonds telle que l'API la tient (USD pour un univers américain, EUR pour un CAC 40, USD si l'univers est mixte et que la conversion est faite côté API — question laissée à `ai-hedge-fund`). L'UI **ne convertit jamais un montant** : elle formatte dans la devise du portefeuille (`money:portfolio.base_currency`, registre `apps/core/currencies.py` — USD `$`, EUR `€`, 2 décimales, locale fr-FR). Un fonds sans devise connue retombe sur le dollar US.
 - Suppression d'un `Portfolio` : `PROTECT` sur `LedgerPoint`, suppression en cascade uniquement via action admin explicite (archivage `is_active=False` par défaut).
+
+**État : ✅ modèles et migrations en place (S1)** — `apps/portfolios/models.py` (`Portfolio`, `LedgerPoint`, `SyncRun`, `Job`), `apps/accounts/models.py` (`ClientProfile`, `Invitation`, `hash_token`), `apps/core/models.py` (`AuditLog`) ; migrations `portfolios/0001`, `accounts/0002`, `core/0001` ; enregistrement de secours dans `/django-admin/` ; 40 tests de modèles et de contraintes (`tests/test_portfolios_models.py`, `tests/test_accounts_models.py`, `tests/test_core_models.py`).
+
+- **Types** : les champs de `LedgerPoint` suivent le schéma API (`nav`/`cash`/`benchmark_close` en `Decimal(18,4)`, `rebalance` booléen, `positions` = {ticker: titres}, `marks` = {ticker: cours}) ; `prev_hash` est `NULL` pour le premier point (le schéma expose `str | None`), `hash`/`prev_hash` font 64 caractères (sha256, `SessionRecord.compute_hash` côté moteur).
+- **Suppressions** : `Portfolio.client` → `SET_NULL` (le portefeuille survit à son client, non affecté) ; `Invitation.created_by`, `Job.requested_by`, `Job.portfolio`, `AuditLog.actor` → `SET_NULL` (la trace reste) ; `LedgerPoint.portfolio` → `PROTECT` ; `SyncRun.portfolio` et `ClientProfile.user` → `CASCADE`.
+- **Index** : la contrainte `UNIQUE(portfolio, session)` (`ledgerpoint_unique_portfolio_session`) porte l'index du même nom — c'est lui qui sert les lectures ordonnées par session (courbe, `since=`). `AuditLog` est indexé sur `(target_type, target_id)` et `action`.
 
 ### 6.5 Synchronisation (commande `manage.py sync_portfolios`)
 

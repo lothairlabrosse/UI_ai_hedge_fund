@@ -36,6 +36,11 @@ if env_bool("DJANGO_DEBUG_TOOLBAR", True):
     except ImportError:  # pragma: no cover - dépend de l'environnement local
         pass
     else:
+        from django.conf import settings as django_settings
+
         INSTALLED_APPS += ["debug_toolbar"]  # noqa: F405
         MIDDLEWARE.insert(0, "debug_toolbar.middleware.DebugToolbarMiddleware")  # noqa: F405
-        DEBUG_TOOLBAR_CONFIG = {"SHOW_TOOLBAR_CALLBACK": lambda request: DEBUG}
+        # `django_settings.DEBUG`, pas la variable de ce module : pytest-django force
+        # `DEBUG=False` pendant les tests, et `config.urls` ne pose alors pas les routes
+        # `djdt:` — la barre ne doit pas se rendre sur des pages qui n'ont pas ses URLs.
+        DEBUG_TOOLBAR_CONFIG = {"SHOW_TOOLBAR_CALLBACK": lambda request: django_settings.DEBUG}

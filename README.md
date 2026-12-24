@@ -50,8 +50,8 @@ templates, de `static/src/app.css` ou des tokens.
 ```
 config/            settings (base / dev / prod), env, logging, urls, wsgi, asgi
 apps/core/         shell, /healthz, registre des devises (currencies.py), filtres de formatage (templatetags/ui.py)
-apps/accounts/     User (e-mail = identifiant) ; ClientProfile, Invitation en S1
-apps/portfolios/   portefeuilles, ledger, sync, jobs (S1)
+apps/accounts/     User (e-mail = identifiant), ClientProfile, Invitation
+apps/portfolios/   Portfolio, LedgerPoint, SyncRun, Job ; client API et sync en S1
 apps/admin_ui/     back-office sur mesure /admin/… (S1)
 apps/tournament/   espace tournoi /tournoi/… (S2)
 templates/         base.html, layouts/{app,auth}.html, components/, pages/
@@ -59,7 +59,7 @@ static/src/        app.css (tokens Midnight + composants Tailwind 4)
 static/dist/       app.css compilé et versionné
 static/fonts/      Inter 4.1 et JetBrains Mono 2.304 (woff2 variables, self-hostés)
 static/vendor/     htmx 2.0.11 (épinglé)
-tests/             pytest-django (smoke S0, filtres de format)
+tests/             pytest-django (smoke S0, filtres de format, modèles et contraintes)
 ```
 
 ## Réglages
@@ -106,11 +106,20 @@ Tout passe par l'environnement (`.env` chargé au démarrage, voir `config/env.p
   e-mail `console` ; les placeholders du `.env` tiennent lieu de configuration tant que
   ces choix ne sont pas faits (PRD §13, points ouverts).
 
-## État du jalon S0
+## État des jalons
 
-Fait : settings par environnement, `User` e-mail, page de connexion, shell (sidebar + topbar +
-thème), `/healthz`, design system (tokens, Inter/JetBrains Mono, htmx), registre des devises
-(USD/EUR) et filtres de formatage, Makefile, compose de dev, tests de fumée.
+**S0 — fait** : settings par environnement, `User` e-mail, page de connexion, shell (sidebar +
+topbar + thème), `/healthz`, design system (tokens, Inter/JetBrains Mono, htmx), registre des
+devises (USD/EUR) et filtres de formatage, Makefile, compose de dev, tests de fumée.
 
-À venir : S1 — client API + sync du ledger, `Portfolio`/`LedgerPoint`/`ClientProfile`,
-tableau de bord, back-office ; S2 — tournoi, 2FA, audit ; S3 — durcissement et mise en ligne.
+**S1 — en cours** :
+
+- ✅ modèles et migrations : `Portfolio` (`base_currency` USD/EUR), `LedgerPoint`
+  (`UNIQUE(portfolio, session)`), `SyncRun`, `Job`, `ClientProfile`, `Invitation`
+  (jeton haché, +72 h), `AuditLog` — enregistrés dans `/django-admin/` en attendant le
+  back-office ; tests de contraintes dans `tests/test_*_models.py` ;
+- à venir : client API (`apps/portfolios/api_client.py`), `manage.py sync_portfolios`,
+  invitation et mot de passe oublié, tableau de bord (KPI, courbe, positions), back-office
+  clients & portefeuilles (actions sync/tick/halt/resume en `Job`).
+
+**S2** — tournoi, 2FA, journal d'audit, exports ; **S3** — durcissement et mise en ligne.

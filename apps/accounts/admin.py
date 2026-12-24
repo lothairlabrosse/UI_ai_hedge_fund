@@ -6,7 +6,7 @@ from __future__ import annotations
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 
-from apps.accounts.models import User
+from apps.accounts.models import ClientProfile, Invitation, User
 
 
 @admin.register(User)
@@ -35,3 +35,21 @@ class UserAdmin(BaseUserAdmin):
             },
         ),
     )
+
+
+@admin.register(ClientProfile)
+class ClientProfileAdmin(admin.ModelAdmin):
+    list_display = ("user", "full_name", "company", "phone", "invited_at", "activated_at")
+    search_fields = ("user__email", "full_name", "company")
+    autocomplete_fields = ("user",)
+    readonly_fields = ("invited_at", "activated_at")
+
+
+@admin.register(Invitation)
+class InvitationAdmin(admin.ModelAdmin):
+    """Secours : le jeton est généré par la vue d'invitation, jamais saisi à la main."""
+
+    list_display = ("email", "user", "created_by", "created_at", "expires_at", "accepted_at")
+    list_filter = ("created_by",)
+    search_fields = ("email", "user__email")
+    readonly_fields = ("token_hash", "created_at")
