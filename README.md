@@ -75,8 +75,8 @@ Tout passe par l'environnement (`.env` chargé au démarrage, voir `config/env.p
 | `DATABASE_URL` | sqlite `db.sqlite3` | Postgres en prod |
 | `REDIS_URL` | vide (LocMemCache) | Redis en prod |
 | `HEDGE_FUND_API_URL` | `http://127.0.0.1:8000` | API ai-hedge-fund (réseau interne) |
-| `HEDGE_FUND_API_TOKEN` | vide | jeton `X-API-Key` de l'API |
-| `HEDGE_FUND_API_WRITE` | `false` | autorise les routes d'écriture (tick, batch) |
+| `HEDGE_FUND_API_TOKEN` | vide | jeton `Authorization: Bearer <token>` de l'API |
+| `HEDGE_FUND_API_WRITE` | `false` | les routes d'écriture (`deploy`, `tick`, `halt`, `resume`) sont servies par l'API |
 | `BRAND_NAME` | `Portfolio` | placeholder en attendant la marque (PRD Q7) |
 | `SENTRY_DSN` | vide | supervision (prod) |
 
