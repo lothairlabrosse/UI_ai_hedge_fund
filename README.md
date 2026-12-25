@@ -185,7 +185,20 @@ devises (USD/EUR) et filtres de formatage, Makefile, compose de dev, tests de fu
   scheduler` enregistre un second job `rq.cron` (`0 6 * * *`) qui empile un `Job(verify)`
   par portefeuille actif — `apps/portfolios/scheduler.py::verify_all_ledgers`,
   `config/cron.py`, `tests/test_scheduler.py` ;
-- à venir : mot de passe oublié, déploiement d'un fonds (`deploy`) depuis le back-office,
-  couche graphique JS (Lightweight Charts / ECharts) et donut d'allocation.
+- ✅ déployer un fonds (PRD §5.1.3, F5) : `GET/POST /admin/portefeuilles/deployer/` — un
+  formulaire (nom, mandate, univers de tickers) et un `Job(kind=deploy)` sur la file `long`,
+  **sans portefeuille** : le worker déploie le mandate côté API (`POST /api/paper/funds`)
+  puis mappe le fonds en `Portfolio` au verdict. La liste des mandates se lit **en base**
+  (`Mandate`, snapshot de `GET /api/paper/mandates` relu par la synchro planifiée et par
+  « Synchroniser maintenant ») : aucune vue n'appelle l'API ; les mandates illisibles
+  restent listés avec leur raison, hors du select. Refus `404` mandate inconnu, `409` fonds
+  déjà déployé, `422` nom ou univers refusé → `Job` en `error` et rien de créé ;
+  `HEDGE_FUND_API_WRITE=0` refuse sans mettre en file ; un seul déploiement à la fois, suivi
+  sur `/admin/portefeuilles/deployer/<job_id>/` (carte `_deploy_card.html`, polling 2 s, puis
+  lien vers la fiche) — `apps/portfolios/jobs.py`, `apps/admin_ui/forms.py` (`DeployForm`),
+  `templates/admin_ui/portfolios/deploy.html`, `tests/test_jobs.py`,
+  `tests/test_api_client.py`, `tests/test_sync.py` ;
+- à venir : mot de passe oublié, page mandates (liste, création, palette stratégies /
+  analystes), couche graphique JS (Lightweight Charts / ECharts) et donut d'allocation.
 
 **S2** — tournoi, 2FA, journal d'audit, exports ; **S3** — durcissement et mise en ligne.
