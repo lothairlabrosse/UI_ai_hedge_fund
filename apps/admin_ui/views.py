@@ -3,9 +3,10 @@
 Toutes les vues héritent de `AdminRequiredMixin` : un client connecté reçoit un `403`, un
 visiteur anonyme part sur `/login/`. Chaque action est un `POST` sur une URL dédiée,
 journalisée dans `AuditLog` (acteur, cible, IP) avant la redirection — jamais un `GET`.
-La première action sur un fonds est en place : « Synchroniser maintenant » empile un
-`Job` (file `default`) et la vue de suivi `/admin/jobs/<id>/` re-rend la carte « Synchro »
-tant que le job tourne (PRD §6.6). Tick, halt, resume et deploy suivent le même chemin.
+Les actions sur un fonds suivent toutes le même chemin (PRD §5.1.3) : « Synchroniser
+maintenant », « Tick », « Halte », « Reprise » et « Vérifier le ledger » empilent un `Job`
+et la vue de suivi `/admin/jobs/<id>/` re-rend la carte concernée tant que le job tourne
+(PRD §6.6). Aucune vue n'appelle l'API : le worker est le seul à détenir le token.
 """
 
 from __future__ import annotations
@@ -26,7 +27,13 @@ from django.views.generic import CreateView, DetailView, FormView, ListView
 from apps.accounts import invitations
 from apps.accounts.models import Invitation
 from apps.accounts.sessions import invalidate_sessions
-from apps.admin_ui.forms import AssignPortfolioForm, ClientEditForm, ClientInviteForm, PortfolioForm
+from apps.admin_ui.forms import (
+    AssignPortfolioForm,
+    ClientEditForm,
+    ClientInviteForm,
+    HaltForm,
+    PortfolioForm,
+)
 from apps.admin_ui.mixins import AdminRequiredMixin
 from apps.core import audit
 from apps.core.models import AuditLog
@@ -485,6 +492,7 @@ class PortfolioDetailView(AdminRequiredMixin, View):
             "active_section": "portfolios",
             "form": form,
             **_sync_card_context(portfolio, latest),
+            **_action_card_context(portfolio),
         }
 
 
@@ -502,6 +510,33 @@ def _sync_card_context(portfolio: Portfolio | None, job: Job | None) -> dict:
         "last_session": stats["last_session"],
         "sync_runs": portfolio.sync_runs.all()[:5] if portfolio is not None else [],
         "job_stuck": jobs.looks_stuck(job) if job is not None else False,
+    }
+
+
+def _action_card_context(portfolio: Portfolio | None, job: Job | None = None) -> dict:
+    """Contexte de la carte « Actions » : kill-switch, écriture autorisée, job suivi.
+
+    Le job suivi est celui qu'on vient de déclencher (fragment HTMX), sinon le dernier job
+    d'action du portefeuille : la halte ou la reprise qui vient de passer reste lisible
+    après un rechargement. Les clés sont préfixées `action_*` parce que la carte « Synchro »
+    incluse sur la même page utilise déjà `job` et `job_stuck`.
+    """
+    if portfolio is None:
+        tracked = None
+        last_verify = None
+        active = None
+    else:
+        tracked = job or portfolio.jobs.exclude(kind=Job.Kind.SYNC).first()
+        last_verify = portfolio.jobs.filter(kind=Job.Kind.VERIFY).first()
+        active = jobs.active_write(portfolio)
+    return {
+        "portfolio": portfolio,
+        "action_job": tracked,
+        "action_job_stuck": jobs.looks_stuck(tracked) if tracked is not None else False,
+        "halt_form": HaltForm(),
+        "writes_enabled": jobs.write_enabled(),
+        "active_action": active,
+        "last_verify": last_verify,
     }
 
 
@@ -535,21 +570,166 @@ class PortfolioSyncView(AdminRequiredMixin, View):
         return redirect("admin_portfolio_detail", slug=portfolio.name)
 
 
+def _portfolio_for(slug: str) -> Portfolio:
+    """Le portefeuille visé par une action, ou `404` — le slug est la clé du fonds."""
+    return get_object_or_404(Portfolio.objects.select_related("client"), name=slug)
+
+
+def _write_refusal(request: HttpRequest, portfolio: Portfolio) -> HttpResponse | None:
+    """Refus commun des écritures : API en lecture seule, ou action déjà en file.
+
+    Renvoie la réponse de refus (message + retour sur la fiche) ou `None` si l'action peut
+    partir. Une seule écriture à la fois par portefeuille : un tick ne doit pas doubler une
+    halte en attente d'exécution.
+    """
+    if not jobs.write_enabled():
+        messages.error(
+            request,
+            "Écriture désactivée : l'API n'expose pas ses routes d'écriture "
+            "(HEDGE_FUND_API_WRITE=0) — rien n'a été mis en file.",
+        )
+        return redirect("admin_portfolio_detail", slug=portfolio.name)
+    active = jobs.active_write(portfolio)
+    if active is not None:
+        messages.info(
+            request,
+            f"Une action est déjà en file pour ce portefeuille ({active.get_kind_display().lower()}) : "
+            "attendez son verdict avant d'en déclencher une autre.",
+        )
+        return redirect("admin_portfolio_detail", slug=portfolio.name)
+    return None
+
+
+def _after_action(
+    request: HttpRequest,
+    portfolio: Portfolio,
+    job: Job,
+    *,
+    audit_action: str,
+    success: str,
+    detail: dict | None = None,
+) -> HttpResponse:
+    """Journalise l'action demandée (`target` = le job) et revient sur la fiche, qui suit le job."""
+    audit.record(
+        audit_action,
+        actor=request.user,
+        target=job,
+        request=request,
+        detail={"portfolio": portfolio.name, "status": job.status, **(detail or {})},
+    )
+    if job.status == Job.Status.ERROR:
+        messages.error(request, f"Action non lancée : {job.message}")
+    else:
+        messages.success(request, success)
+    return redirect("admin_portfolio_detail", slug=portfolio.name)
+
+
+class PortfolioTickView(AdminRequiredMixin, View):
+    """« Tick » : un cycle du fonds (LLM, file `long`) — un `Job`, **aucun appel API ici**."""
+
+    http_method_names = ["post"]
+
+    def post(self, request: HttpRequest, *args, **kwargs) -> HttpResponse:
+        portfolio = _portfolio_for(self.kwargs["slug"])
+        if (refusal := _write_refusal(request, portfolio)) is not None:
+            return refusal
+        job = jobs.enqueue_tick(portfolio, requested_by=request.user)
+        return _after_action(
+            request,
+            portfolio,
+            job,
+            audit_action="job.tick.requested",
+            success="Tick mis en file (file longue) — le verdict s'affiche sur la fiche.",
+        )
+
+
+class PortfolioHaltView(AdminRequiredMixin, View):
+    """« Halte » : le kill-switch du fonds. La raison est obligatoire (trois caractères au moins)."""
+
+    http_method_names = ["post"]
+
+    def post(self, request: HttpRequest, *args, **kwargs) -> HttpResponse:
+        portfolio = _portfolio_for(self.kwargs["slug"])
+        if (refusal := _write_refusal(request, portfolio)) is not None:
+            return refusal
+        form = HaltForm(request.POST)
+        if not form.is_valid():
+            first = next(iter(form.errors.values()))[0]
+            messages.error(request, f"Halte non demandée : {first}")
+            return redirect("admin_portfolio_detail", slug=portfolio.name)
+        reason = form.cleaned_data["reason"]
+        job = jobs.enqueue_halt(portfolio, reason=reason, requested_by=request.user)
+        return _after_action(
+            request,
+            portfolio,
+            job,
+            audit_action="job.halt.requested",
+            success=f"Halte mise en file : « {reason} ».",
+            detail={"reason": reason},
+        )
+
+
+class PortfolioResumeView(AdminRequiredMixin, View):
+    """« Reprise » : lever le kill-switch d'un fonds halté (l'API refuse si rien ne l'est)."""
+
+    http_method_names = ["post"]
+
+    def post(self, request: HttpRequest, *args, **kwargs) -> HttpResponse:
+        portfolio = _portfolio_for(self.kwargs["slug"])
+        if (refusal := _write_refusal(request, portfolio)) is not None:
+            return refusal
+        job = jobs.enqueue_resume(portfolio, requested_by=request.user)
+        return _after_action(
+            request,
+            portfolio,
+            job,
+            audit_action="job.resume.requested",
+            success="Reprise mise en file — le kill-switch sera levé côté API.",
+        )
+
+
+class PortfolioVerifyView(AdminRequiredMixin, View):
+    """« Vérifier le ledger » : la chaîne d'empreintes, en base locale — aucun token requis.
+
+    Une vérification déjà en file n'est pas doublée : la chaîne ne bouge pas entre-temps.
+    """
+
+    http_method_names = ["post"]
+
+    def post(self, request: HttpRequest, *args, **kwargs) -> HttpResponse:
+        portfolio = _portfolio_for(self.kwargs["slug"])
+        if jobs.active_verify(portfolio) is not None:
+            messages.info(request, "Une vérification du ledger est déjà en file pour ce portefeuille.")
+            return redirect("admin_portfolio_detail", slug=portfolio.name)
+        job = jobs.enqueue_verify(portfolio, requested_by=request.user)
+        return _after_action(
+            request,
+            portfolio,
+            job,
+            audit_action="job.verify.requested",
+            success="Vérification du ledger mise en file — le verdict s'affiche sur la fiche.",
+        )
+
+
 class JobProgressView(AdminRequiredMixin, View):
-    """Fragment de suivi d'un job (PRD §6.6) : la carte « Synchro », re-rendue telle quelle.
+    """Fragment de suivi d'un job (PRD §6.6) : la carte concernée, re-rendue telle quelle.
 
     La `hx-get` toutes les 2 s est portée par la carte elle-même ; quand le job a fini, le
-    fragment n'a plus d'attribut HTMX et le polling s'arrête de lui-même.
+    fragment n'a plus d'attribut HTMX et le polling s'arrête de lui-même. Une synchro
+    re-rend la carte « Synchro », toute autre action la carte « Actions ».
     """
 
     sync_template = "admin_ui/jobs/_sync_card.html"
+    action_template = "admin_ui/jobs/_action_card.html"
     job_template = "admin_ui/jobs/_job.html"
 
     def get(self, request: HttpRequest, *args, **kwargs) -> HttpResponse:
         job = get_object_or_404(Job.objects.select_related("portfolio", "requested_by"), pk=self.kwargs["pk"])
-        if job.kind == Job.Kind.SYNC and job.portfolio is not None:
+        if job.portfolio is None:
+            return render(request, self.job_template, {"job": job, "job_stuck": jobs.looks_stuck(job)})
+        if job.kind == Job.Kind.SYNC:
             return render(request, self.sync_template, _sync_card_context(job.portfolio, job))
-        return render(request, self.job_template, {"job": job, "job_stuck": jobs.looks_stuck(job)})
+        return render(request, self.action_template, _action_card_context(job.portfolio, job))
 
 
 # --- Journal d'audit (PRD §6.4) ----------------------------------------------

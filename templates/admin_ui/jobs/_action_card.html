@@ -1,0 +1,101 @@
+{# Carte « Actions » de la fiche portefeuille (PRD §5.1.3) : tick, halte, reprise, ledger. #}
+{# Re-rendue par `/admin/jobs/<id>/` toutes les 2 s tant que le job suivi n'a pas de verdict. #}
+<section id="actions" class="card"
+         aria-labelledby="titre-actions"
+         {% if action_job and not action_job.is_finished %}hx-get="{% url 'admin_job_progress' action_job.pk %}" hx-trigger="every 2s" hx-target="#actions" hx-swap="outerHTML"{% endif %}>
+  <div class="flex items-start justify-between gap-3">
+    <h2 id="titre-actions" class="text-sm font-semibold">Actions du fonds</h2>
+    <span class="flex flex-wrap items-center justify-end gap-1.5">
+      {% if portfolio.api_halted %}
+        <span class="badge border-down/40 bg-down/10 text-down" title="{{ portfolio.api_halted }}">HALTED</span>
+      {% endif %}
+      {% if portfolio.api_running %}
+        <span class="badge border-up/40 bg-up/10 text-up" title="un cycle est en cours côté API">RUNNING</span>
+      {% endif %}
+      {% if not portfolio.api_halted and not portfolio.api_running %}
+        <span class="badge border-border text-muted">ni halté ni en cours</span>
+      {% endif %}
+    </span>
+  </div>
+
+  {% if portfolio.api_halted %}
+    <p class="mt-2 rounded-input border border-down/40 bg-down/10 px-3 py-2 text-[13px] text-down">
+      Kill-switch actif : <span class="font-mono text-[12px]">{{ portfolio.api_halted }}</span>
+    </p>
+  {% endif %}
+
+  <p class="mt-3 text-[13px]">
+    <span class="text-muted">Ledger :</span>
+    {% if not last_verify %}
+      <span class="text-muted">pas encore vérifié</span>
+    {% elif not last_verify.is_finished %}
+      <span class="text-accent">vérification en file</span>
+    {% elif last_verify.status == 'ok' and last_verify.result.chain_ok %}
+      <span class="badge border-up/40 bg-up/10 text-up">chaîne vérifiée</span>
+    {% elif last_verify.status == 'ok' %}
+      <span class="badge border-warn/40 bg-warn/10 text-warn">chaîne non concluante</span>
+    {% else %}
+      <span class="badge border-down/40 bg-down/10 text-down">rupture détectée</span>
+    {% endif %}
+    {% if last_verify and last_verify.finished_at %}
+      <span class="font-mono text-[11px] text-muted">{{ last_verify.finished_at|date:"d/m/Y H:i" }}</span>
+    {% endif %}
+  </p>
+
+  <div class="mt-3 flex flex-wrap items-center gap-2">
+    <form method="post" action="{% url 'admin_portfolio_tick' portfolio.name %}">
+      {% csrf_token %}
+      <button type="submit" class="btn-primary"
+              {% if not writes_enabled or active_action %}disabled title="{% if not writes_enabled %}écriture désactivée (HEDGE_FUND_API_WRITE=0){% else %}{{ active_action.get_kind_display }} déjà en file{% endif %}"{% endif %}>Tick</button>
+    </form>
+    <button type="button" class="btn-ghost" data-dialog-open="halt-dialog"
+            {% if not writes_enabled or active_action %}disabled title="{% if not writes_enabled %}écriture désactivée (HEDGE_FUND_API_WRITE=0){% else %}{{ active_action.get_kind_display }} déjà en file{% endif %}"{% endif %}>Halte…</button>
+    <form method="post" action="{% url 'admin_portfolio_resume' portfolio.name %}">
+      {% csrf_token %}
+      <button type="submit" class="btn-ghost"
+              {% if not writes_enabled or active_action %}disabled title="{% if not writes_enabled %}écriture désactivée (HEDGE_FUND_API_WRITE=0){% else %}{{ active_action.get_kind_display }} déjà en file{% endif %}"{% endif %}>Reprise</button>
+    </form>
+    <form method="post" action="{% url 'admin_portfolio_verify' portfolio.name %}">
+      {% csrf_token %}
+      <button type="submit" class="btn-ghost"
+              {% if last_verify and not last_verify.is_finished %}disabled title="vérification déjà en file"{% endif %}>Vérifier le ledger</button>
+    </form>
+  </div>
+
+  {% if not writes_enabled %}
+    <p class="mt-2 text-[12px] text-warn">
+      Écriture désactivée côté UI (<code class="font-mono">HEDGE_FUND_API_WRITE=0</code>) : tick, halte et
+      reprise sont refusés ; la synchro et la vérification du ledger restent disponibles.
+    </p>
+  {% elif active_action %}
+    <p class="mt-2 text-[12px] text-muted">
+      {{ active_action.get_kind_display }} déjà en file pour ce portefeuille : une seule écriture à la fois.
+    </p>
+  {% endif %}
+
+  {% if action_job %}{% include "admin_ui/jobs/_job.html" with job=action_job job_stuck=action_job_stuck %}{% endif %}
+
+  <dialog id="halt-dialog" class="dialog" aria-labelledby="titre-halte">
+    <form method="post" action="{% url 'admin_portfolio_halt' portfolio.name %}" class="space-y-3">
+      {% csrf_token %}
+      <h3 id="titre-halte" class="text-sm font-semibold">
+        Halter <span class="font-mono">{{ portfolio.name }}</span> ?
+      </h3>
+      <p class="text-[13px] text-muted">
+        Le kill-switch bloque tout nouveau tick côté API. La raison est journalisée et écrite dans le
+        fichier de contrôle du fonds ; « Reprise » le lève.
+      </p>
+      <div>
+        <label class="label" for="{{ halt_form.reason.id_for_label }}">{{ halt_form.reason.label }}</label>
+        {{ halt_form.reason }}
+        <p id="{{ halt_form.reason.auto_id }}_helptext" class="mt-1 text-[12px] text-muted">
+          {{ halt_form.reason.help_text }}
+        </p>
+      </div>
+      <div class="flex items-center gap-2 pt-1">
+        <button type="submit" class="btn-primary">Halter le fonds</button>
+        <button type="button" class="btn-ghost" data-dialog-close>Annuler</button>
+      </div>
+    </form>
+  </dialog>
+</section>

@@ -313,13 +313,24 @@ def test_the_progress_fragment_is_admin_only(client, client_user, portfolio, que
     assert client.get(reverse("admin_job_progress", args=[job.pk])).status_code == 403
 
 
-def test_a_non_sync_job_falls_back_to_the_plain_job_fragment(admin_client, portfolio):
-    """Tick, deploy, verify : pas de carte « Synchro » à re-rendre, juste l'état du job."""
+def test_a_non_sync_job_renders_the_actions_card(admin_client, portfolio):
+    """Tick, halte, reprise, vérification : la carte « Actions » suit le job, pas « Synchro »."""
     job = Job.objects.create(kind=Job.Kind.TICK, portfolio=portfolio)
 
     body = admin_client.get(reverse("admin_job_progress", args=[job.pk])).content.decode()
 
     assert f"Job #{job.pk}" in body and "Tick (LLM)" in body and 'id="synchro"' not in body
+    assert 'id="actions"' in body
+    assert f'hx-get="{reverse("admin_job_progress", args=[job.pk])}"' in body
+
+
+def test_a_job_without_a_portfolio_falls_back_to_the_plain_job_fragment(admin_client):
+    """`deploy` n'a pas encore de portefeuille : il n'y a aucune carte à re-rendre, juste le job."""
+    job = Job.objects.create(kind=Job.Kind.DEPLOY)
+
+    body = admin_client.get(reverse("admin_job_progress", args=[job.pk])).content.decode()
+
+    assert f"Job #{job.pk}" in body and 'id="actions"' not in body and 'id="synchro"' not in body
 
 
 def test_the_portfolio_detail_shows_the_button_and_follows_the_job(admin_client, portfolio, queue):
@@ -339,3 +350,437 @@ def test_the_portfolio_list_offers_the_same_sync_button(admin_client, portfolio,
 
     assert f'action="{reverse("admin_portfolio_sync", args=[portfolio.name])}"' in body
     assert "Synchroniser" in body
+
+
+# --- Tick, halte, reprise, vérification : le bouton, la file, l'audit ------
+
+
+@pytest.fixture
+def write_settings(api_settings):
+    """API en mode `--write` : tick, halte et reprise passent le garde-fou."""
+    api_settings.HEDGE_FUND_API_WRITE = True
+    return api_settings
+
+
+@pytest.fixture
+def queues(monkeypatch):
+    """File de test qui retient aussi le nom de la file visée (`long` pour un tick)."""
+    fake = FakeQueue()
+    fake.queues = []
+
+    def get_queue(name: str):
+        fake.queues.append(name)
+        return fake
+
+    monkeypatch.setattr(jobs, "get_queue", get_queue)
+    return fake
+
+
+def test_the_tick_button_enqueues_on_the_long_queue(
+    admin_client, admin_user, portfolio, queues, write_settings
+):
+    """Un tick part sur `long` (le LLM peut prendre des minutes) ; la vue n'appelle pas l'API."""
+    response = admin_client.post(reverse("admin_portfolio_tick", args=[portfolio.name]))
+
+    assert response.status_code == 302
+    assert response["Location"] == reverse("admin_portfolio_detail", args=[NAME])
+    job = Job.objects.get()
+    assert (job.kind, job.status, job.payload, job.requested_by) == (
+        Job.Kind.TICK,
+        Job.Status.QUEUED,
+        {},
+        admin_user,
+    )
+    (call,) = queues.calls
+    assert call[0] is jobs.run_tick and call[1] == (job.pk,)
+    assert call[2] == {"job_timeout": write_settings.HEDGE_FUND_API_JOB_TIMEOUT}
+    assert queues.queues == [jobs.LONG_QUEUE] == ["long"]
+    entry = AuditLog.objects.get(action="job.tick.requested")
+    assert (entry.actor, entry.target_type, entry.target_id) == (admin_user, "job", str(job.pk))
+    assert entry.detail == {"portfolio": NAME, "status": "queued"}
+
+
+def test_the_halt_button_carries_the_reason_in_the_job_and_the_audit(
+    admin_client, admin_user, portfolio, queue, write_settings
+):
+    """La raison voyage dans `payload` (le worker la rejoue) et dans l'audit (l'humain la relit)."""
+    response = admin_client.post(
+        reverse("admin_portfolio_halt", args=[portfolio.name]),
+        {"reason": "  drawdown\n  -8 % sur la semaine  "},
+    )
+
+    assert response.status_code == 302
+    job = Job.objects.get()
+    assert (job.kind, job.payload, job.requested_by) == (
+        Job.Kind.HALT,
+        {"reason": "drawdown -8 % sur la semaine"},
+        admin_user,
+    )
+    (call,) = queue.calls
+    assert call[0] is jobs.run_halt and call[2] == {"job_timeout": jobs.ACTION_TIMEOUT}
+    entry = AuditLog.objects.get(action="job.halt.requested")
+    assert entry.detail == {"portfolio": NAME, "status": "queued", "reason": "drawdown -8 % sur la semaine"}
+
+
+def test_a_halt_without_a_usable_reason_enqueues_nothing(admin_client, portfolio, queue, write_settings):
+    """Raison vide ou trop courte : refus poli, aucun job, aucune ligne d'audit."""
+    for reason in ("", "   ", "ok"):
+        response = admin_client.post(
+            reverse("admin_portfolio_halt", args=[portfolio.name]), {"reason": reason}, follow=True
+        )
+        assert "Halte non demandée" in response.content.decode()
+
+    assert Job.objects.count() == 0 and queue.calls == []
+    assert not AuditLog.objects.filter(action="job.halt.requested").exists()
+
+
+def test_the_resume_button_enqueues_a_resume(admin_client, portfolio, queue, write_settings):
+    response = admin_client.post(reverse("admin_portfolio_resume", args=[portfolio.name]))
+
+    assert response.status_code == 302
+    job = Job.objects.get()
+    assert (job.kind, job.status, job.payload) == (Job.Kind.RESUME, Job.Status.QUEUED, {})
+    (call,) = queue.calls
+    assert call[0] is jobs.run_resume and call[2] == {"job_timeout": jobs.ACTION_TIMEOUT}
+    assert AuditLog.objects.get(action="job.resume.requested").detail == {
+        "portfolio": NAME,
+        "status": "queued",
+    }
+
+
+def test_the_verify_button_enqueues_a_local_verification(admin_client, portfolio, queue, settings):
+    """La vérification ne parle pas à l'API : elle part même quand l'écriture est coupée."""
+    settings.HEDGE_FUND_API_WRITE = False
+
+    response = admin_client.post(reverse("admin_portfolio_verify", args=[portfolio.name]))
+
+    assert response.status_code == 302
+    job = Job.objects.get()
+    assert (job.kind, job.status) == (Job.Kind.VERIFY, Job.Status.QUEUED)
+    (call,) = queue.calls
+    assert call[0] is jobs.run_verify and call[2] == {"job_timeout": jobs.VERIFY_TIMEOUT}
+    assert AuditLog.objects.get(action="job.verify.requested").detail == {
+        "portfolio": NAME,
+        "status": "queued",
+    }
+
+
+def test_a_write_is_refused_when_the_api_is_read_only(admin_client, portfolio, queue, settings):
+    """`HEDGE_FUND_API_WRITE=0` : rien n'est mis en file, l'admin lit pourquoi."""
+    settings.HEDGE_FUND_API_WRITE = False
+
+    for url_name in ("admin_portfolio_tick", "admin_portfolio_resume"):
+        response = admin_client.post(reverse(url_name, args=[portfolio.name]), follow=True)
+        assert "Écriture désactivée" in response.content.decode()
+    response = admin_client.post(
+        reverse("admin_portfolio_halt", args=[portfolio.name]), {"reason": "raison valable"}, follow=True
+    )
+    assert "Écriture désactivée" in response.content.decode()
+
+    assert Job.objects.count() == 0 and queue.calls == []
+    assert not AuditLog.objects.exists()
+
+
+def test_one_write_at_a_time_per_portfolio(admin_client, portfolio, queue, write_settings):
+    """Un tick pendant qu'une halte attend : refusé, pour que l'ordre des écritures reste clair."""
+    admin_client.post(reverse("admin_portfolio_halt", args=[portfolio.name]), {"reason": "drawdown"})
+
+    response = admin_client.post(reverse("admin_portfolio_tick", args=[portfolio.name]), follow=True)
+
+    assert "déjà en file" in response.content.decode() and "halte" in response.content.decode()
+    assert Job.objects.count() == 1 and len(queue.calls) == 1
+    assert not AuditLog.objects.filter(action="job.tick.requested").exists()
+
+
+def test_a_queued_verify_is_not_stacked(admin_client, portfolio, queue, settings):
+    settings.HEDGE_FUND_API_WRITE = False
+    admin_client.post(reverse("admin_portfolio_verify", args=[portfolio.name]))
+
+    response = admin_client.post(reverse("admin_portfolio_verify", args=[portfolio.name]), follow=True)
+
+    assert "déjà en file" in response.content.decode()
+    assert Job.objects.count() == 1 and len(queue.calls) == 1
+
+
+def test_the_new_actions_are_admin_posts(admin_client, client, client_user, portfolio, queue, write_settings):
+    """Ni `GET`, ni un client : chaque nouvelle action est un POST réservé à l'admin."""
+    urls = (
+        "admin_portfolio_tick",
+        "admin_portfolio_halt",
+        "admin_portfolio_resume",
+        "admin_portfolio_verify",
+    )
+    for url_name in urls:
+        assert admin_client.get(reverse(url_name, args=[portfolio.name])).status_code == 405
+
+    client.force_login(client_user)
+    for url_name in urls:
+        assert client.post(reverse(url_name, args=[portfolio.name])).status_code == 403
+    assert Job.objects.count() == 0 and queue.calls == []
+
+
+def test_the_actions_are_404_on_an_unknown_portfolio(admin_client, write_settings):
+    assert admin_client.post(reverse("admin_portfolio_tick", args=["inconnu"])).status_code == 404
+
+
+# --- Le worker des écritures : la session, le kill-switch, la reprise -------
+
+
+def mock_tick(session: str = "2026-01-12", **fund) -> None:
+    """`POST …/tick` : la séance écrite et le fonds qui la porte."""
+    respx.post(f"{BASE}/api/paper/funds/{NAME}/tick").respond(
+        200,
+        json={
+            "fund": {**fund_payload(3), "last_session": session, "nav": 102500.0, **fund},
+            "record": {"session": session, "nav": 102500.0, "hash": "a" * 64},
+        },
+    )
+
+
+def mock_halt(reason: str = "drawdown -8 %") -> None:
+    """`POST …/halt` : le fonds halté, la raison relue dans `halted`."""
+    respx.post(f"{BASE}/api/paper/funds/{NAME}/halt").respond(200, json={**fund_payload(2), "halted": reason})
+
+
+def mock_resume() -> None:
+    """`POST …/resume` : le fonds reparti, `halted` remis à `None`."""
+    respx.post(f"{BASE}/api/paper/funds/{NAME}/resume").respond(200, json={**fund_payload(2), "halted": None})
+
+
+@respx.mock
+def test_the_tick_worker_runs_the_session_then_syncs_it(portfolio, queue, write_settings):
+    """Le tick écrit la séance côté API, puis la même sync que d'habitude la fait entrer en base."""
+    mock_tick("2026-01-12")
+    mock_market(["2026-01-05", "2026-01-12"])
+    job = jobs.enqueue_tick(portfolio)
+
+    result = jobs.run_tick(job.pk)
+
+    job.refresh_from_db()
+    run = SyncRun.objects.get(portfolio=portfolio)
+    assert job.status == Job.Status.OK and job.is_finished
+    assert job.message == "Session 2026-01-12 enregistrée · 2 point(s) ajouté(s)"
+    assert job.result == {
+        "session": "2026-01-12",
+        "nav": 102500.0,
+        "sync_run": run.pk,
+        "sync_status": "ok",
+        "points_added": 2,
+    }
+    assert result == job.result  # la valeur rendue au worker est celle gardée en base
+    assert portfolio.points.count() == 2
+    portfolio.refresh_from_db()
+    assert portfolio.last_synced_at is not None
+
+
+@respx.mock
+def test_the_tick_worker_reads_a_conflict_as_nothing_due(portfolio, queue, write_settings):
+    """`409` : le fonds est à jour — job `ok`, message neutre, le refus de l'API en `result`."""
+    respx.post(f"{BASE}/api/paper/funds/{NAME}/tick").respond(409, json={"detail": "aucune session due"})
+    job = jobs.enqueue_tick(portfolio)
+
+    jobs.run_tick(job.pk)
+
+    job.refresh_from_db()
+    assert job.status == Job.Status.OK
+    assert job.message == "Aucune session due : rien à faire."
+    assert "aucune session due" in job.result["conflict"]
+    assert SyncRun.objects.count() == 0 and portfolio.points.count() == 0
+
+
+@respx.mock
+def test_the_tick_worker_tells_both_halves_when_the_sync_fails(portfolio, queue, write_settings):
+    """La séance est écrite mais le ledger ne suit pas : le job le dit en entier, en `error`."""
+    mock_tick("2026-01-12")
+    respx.get(f"{BASE}/api/paper/funds/{NAME}").respond(503)
+    job = jobs.enqueue_tick(portfolio)
+
+    jobs.run_tick(job.pk)
+
+    job.refresh_from_db()
+    assert job.status == Job.Status.ERROR
+    assert "Session 2026-01-12 enregistrée" in job.message and "synchro impossible" in job.message
+    assert job.result["sync_status"] == SyncRun.Status.ERROR and job.result["session"] == "2026-01-12"
+
+
+@respx.mock
+def test_the_halt_worker_sets_the_kill_switch_and_mirrors_it(portfolio, queue, write_settings):
+    mock_halt("drawdown -8 %")
+    job = jobs.enqueue_halt(portfolio, reason="drawdown -8 %")
+
+    jobs.run_halt(job.pk)
+
+    job.refresh_from_db()
+    assert job.status == Job.Status.OK
+    assert job.message == "Fonds halté : drawdown -8 %"
+    assert job.result == {"halted": "drawdown -8 %", "reason": "drawdown -8 %"}
+    portfolio.refresh_from_db()
+    assert portfolio.api_halted == "drawdown -8 %"  # le badge `HALTED` se lit en base, sans API
+
+
+@respx.mock
+def test_the_resume_worker_clears_the_kill_switch(portfolio, queue, write_settings):
+    Portfolio.objects.filter(pk=portfolio.pk).update(api_halted="drawdown -8 %")
+    mock_resume()
+    job = jobs.enqueue_resume(portfolio)
+
+    jobs.run_resume(job.pk)
+
+    job.refresh_from_db()
+    assert job.status == Job.Status.OK and "Kill-switch levé" in job.message
+    assert job.result == {"halted": None}
+    portfolio.refresh_from_db()
+    assert portfolio.api_halted == ""
+
+
+@respx.mock
+def test_the_resume_worker_reads_a_conflict_as_already_running(portfolio, queue, write_settings):
+    respx.post(f"{BASE}/api/paper/funds/{NAME}/resume").respond(409, json={"detail": "fonds déjà en marche"})
+    job = jobs.enqueue_resume(portfolio)
+
+    jobs.run_resume(job.pk)
+
+    job.refresh_from_db()
+    assert job.status == Job.Status.OK and job.message == "Fonds déjà en marche : rien à reprendre."
+    assert "déjà en marche" in job.result["conflict"]
+
+
+@respx.mock
+def test_a_write_worker_refuses_when_the_api_is_read_only(portfolio, queue, api_settings):
+    """Le garde-fou est aussi dans le worker : un job déjà en file ne part pas si l'écriture est coupée."""
+    api_settings.HEDGE_FUND_API_WRITE = False
+    job = jobs.enqueue_halt(portfolio, reason="drawdown -8 %")
+
+    jobs.run_halt(job.pk)
+
+    job.refresh_from_db()
+    assert job.status == Job.Status.ERROR and job.message == jobs.WRITE_DISABLED
+    portfolio.refresh_from_db()
+    assert portfolio.api_halted == ""
+
+
+# --- La vérification du ledger : locale, sans token ------------------------
+
+
+@respx.mock
+def test_the_verify_worker_confirms_an_intact_chain_without_any_token(portfolio, queue, api_settings):
+    """Le ledger déjà en base suffit : la vérification passe même sans token API."""
+    mock_market(["2026-01-05", "2026-01-12"])
+    sync_job = jobs.enqueue_sync(portfolio)
+    jobs.run_sync(sync_job.pk)
+    api_settings.HEDGE_FUND_API_TOKEN = ""
+    job = jobs.enqueue_verify(portfolio)
+
+    result = jobs.run_verify(job.pk)
+
+    job.refresh_from_db()
+    assert job.status == Job.Status.OK and job.is_finished
+    assert job.message == "Chaîne vérifiée : 2 point(s), aucune rupture."
+    assert job.result == {"points": 2, "chain_ok": True, "break": None}
+    assert result == job.result
+
+
+@respx.mock
+def test_the_verify_worker_flags_a_broken_chain(portfolio, queue, api_settings):
+    """Une chaîne rompue n'est pas une panne : c'est le verdict rouge de la fiche, session à l'appui."""
+    mock_market(["2026-01-05", "2026-01-12"], broken_at="2026-01-12")
+    sync_job = jobs.enqueue_sync(portfolio)
+    jobs.run_sync(sync_job.pk)
+    job = jobs.enqueue_verify(portfolio)
+
+    jobs.run_verify(job.pk)
+
+    job.refresh_from_db()
+    assert job.status == Job.Status.ERROR and job.is_finished
+    assert "rompue" in job.message and "2026-01-12" in job.message
+    assert job.result == {"points": 2, "chain_ok": False, "break": job.message}
+
+
+def test_the_verify_worker_on_an_empty_ledger(portfolio, queue, settings):
+    settings.HEDGE_FUND_API_WRITE = False
+    job = jobs.enqueue_verify(portfolio)
+
+    jobs.run_verify(job.pk)
+
+    job.refresh_from_db()
+    assert job.status == Job.Status.OK
+    assert job.message == "Aucun point en base : rien à vérifier."
+    assert job.result == {"points": 0, "chain_ok": True, "break": None}
+
+
+# --- La carte « Actions » de la fiche --------------------------------------
+
+
+def test_the_actions_card_polls_while_a_write_is_queued(admin_client, portfolio, queue, write_settings):
+    """Tick en file : la carte se re-rend toutes les 2 s et les boutons attendent le verdict."""
+    admin_client.post(reverse("admin_portfolio_tick", args=[portfolio.name]))
+    job = Job.objects.get()
+
+    body = admin_client.get(reverse("admin_job_progress", args=[job.pk])).content.decode()
+
+    assert 'id="actions"' in body
+    assert f'hx-get="{reverse("admin_job_progress", args=[job.pk])}"' in body
+    assert 'hx-trigger="every 2s"' in body and 'hx-swap="outerHTML"' in body
+    assert f"Job #{job.pk}" in body and "Tick (LLM)" in body
+    assert "disabled" in body  # les écritures attendent
+
+
+def test_the_actions_card_stops_polling_once_the_write_is_over(
+    admin_client, portfolio, queue, write_settings
+):
+    admin_client.post(reverse("admin_portfolio_halt", args=[portfolio.name]), {"reason": "drawdown -8 %"})
+    job = Job.objects.get()
+    jobs._close(job, Job.Status.OK, message="Fonds halté : drawdown -8 %", result={"halted": "drawdown -8 %"})
+
+    body = admin_client.get(reverse("admin_job_progress", args=[job.pk])).content.decode()
+
+    assert "every 2s" not in body and "hx-get" not in body
+    assert "Fonds halté : drawdown -8 %" in body and "Terminé" in body
+    assert "disabled" not in body  # les écritures redeviennent possibles
+
+
+def test_the_portfolio_detail_shows_the_halted_badge_and_the_ledger_verdict(
+    admin_client, portfolio, settings
+):
+    settings.HEDGE_FUND_API_WRITE = False
+    Portfolio.objects.filter(pk=portfolio.pk).update(api_halted="drawdown -8 %")
+    verify = Job.objects.create(kind=Job.Kind.VERIFY, portfolio=portfolio)
+    jobs._close(
+        verify,
+        Job.Status.OK,
+        message="Chaîne vérifiée : 2 point(s), aucune rupture.",
+        result={"points": 2, "chain_ok": True, "break": None},
+    )
+
+    body = admin_client.get(reverse("admin_portfolio_detail", args=[portfolio.name])).content.decode()
+
+    assert "HALTED" in body and "drawdown -8 %" in body
+    assert "chaîne vérifiée" in body
+    for url_name in ("admin_portfolio_tick", "admin_portfolio_halt", "admin_portfolio_resume"):
+        assert f'action="{reverse(url_name, args=[portfolio.name])}"' in body
+    assert f'action="{reverse("admin_portfolio_verify", args=[portfolio.name])}"' in body
+    assert 'id="halt-dialog"' in body and 'data-dialog-open="halt-dialog"' in body
+
+
+def test_the_actions_card_shows_a_broken_chain_as_a_red_badge(admin_client, portfolio, settings):
+    settings.HEDGE_FUND_API_WRITE = False
+    verify = Job.objects.create(kind=Job.Kind.VERIFY, portfolio=portfolio)
+    jobs._close(
+        verify,
+        Job.Status.ERROR,
+        message="chaîne d'empreintes rompue à la session 2026-01-12",
+        result={"points": 2, "chain_ok": False, "break": "rompue"},
+    )
+
+    body = admin_client.get(reverse("admin_portfolio_detail", args=[portfolio.name])).content.decode()
+
+    assert "rupture détectée" in body and "chaîne vérifiée" not in body
+
+
+def test_the_actions_card_says_when_writes_are_disabled(admin_client, portfolio, settings):
+    settings.HEDGE_FUND_API_WRITE = False
+
+    body = admin_client.get(reverse("admin_portfolio_detail", args=[portfolio.name])).content.decode()
+
+    assert "Écriture désactivée" in body and "HEDGE_FUND_API_WRITE=0" in body
+    assert f'action="{reverse("admin_portfolio_verify", args=[portfolio.name])}"' in body

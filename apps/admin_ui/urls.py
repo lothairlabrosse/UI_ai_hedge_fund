@@ -50,6 +50,18 @@ urlpatterns = [
         views.PortfolioSyncView.as_view(),
         name="admin_portfolio_sync",
     ),
+    path("portefeuilles/<slug:slug>/tick/", views.PortfolioTickView.as_view(), name="admin_portfolio_tick"),
+    path("portefeuilles/<slug:slug>/halte/", views.PortfolioHaltView.as_view(), name="admin_portfolio_halt"),
+    path(
+        "portefeuilles/<slug:slug>/reprise/",
+        views.PortfolioResumeView.as_view(),
+        name="admin_portfolio_resume",
+    ),
+    path(
+        "portefeuilles/<slug:slug>/verifier/",
+        views.PortfolioVerifyView.as_view(),
+        name="admin_portfolio_verify",
+    ),
     # Suivi d'un job (PRD §6.6) — fragment HTMX en lecture seule
     path("jobs/<int:pk>/", views.JobProgressView.as_view(), name="admin_job_progress"),
     # Journal d'audit (PRD §6.4)

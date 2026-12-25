@@ -4,7 +4,10 @@
 (`GET /api/paper/funds/{name}`), le ledger incrémental (`?since=` la dernière session
 connue, inclusif côté API), l'écriture idempotente des `LedgerPoint` (la contrainte
 `UNIQUE(portfolio, session)` interdit le doublon), puis le `SyncRun` et
-`Portfolio.last_synced_at`.
+`Portfolio.last_synced_at`. La même fiche dit le kill-switch et le runner :
+`store_fund_state` les recopie sur le portefeuille (`api_halted`, `api_running`) — appelée
+par la sync comme par les actions `halt`, `resume` et `tick`, qui reçoivent la même
+réponse de l'API (`FundSummary`).
 
 Trois issues, toutes tracées :
 
@@ -42,6 +45,19 @@ def pending_portfolios() -> list[Portfolio]:
 def last_session(portfolio: Portfolio) -> str | None:
     """La dernière session connue en base — le curseur du ledger incrémental."""
     return portfolio.points.order_by("-session").values_list("session", flat=True).first()
+
+
+def store_fund_state(portfolio: Portfolio, fund: api_client.FundSummary) -> Portfolio:
+    """Recopie sur le portefeuille ce que l'API dit du fonds : kill-switch et runner.
+
+    `api_halted` garde la raison telle que l'API l'écrit (vide = le fonds peut trader),
+    `api_running` dit qu'un runner tient le fonds. Rien n'est interprété : ce sont les
+    champs `halted` et `running` de `FundSummary`, tels quels.
+    """
+    portfolio.api_halted = (fund.halted or "")[:200]
+    portfolio.api_running = fund.running
+    portfolio.save(update_fields=["api_halted", "api_running", "updated_at"])
+    return portfolio
 
 
 def chain_break(rows: Sequence[LedgerPoint]) -> str | None:
@@ -96,6 +112,7 @@ def sync_portfolio(
         if stored != fund.sessions:
             mismatch = f"l'API compte {fund.sessions} session(s), le ledger en a {stored}"
             problem = f"{problem} ; {mismatch}" if problem else mismatch
+        store_fund_state(portfolio, fund)
         portfolio.last_synced_at = timezone.now()
         portfolio.save(update_fields=["last_synced_at", "updated_at"])
         status = SyncRun.Status.PARTIAL if problem else SyncRun.Status.OK

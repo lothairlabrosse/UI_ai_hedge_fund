@@ -11,9 +11,10 @@ Les erreurs de l'API sont typées (`ApiUnavailable`, `ApiUnauthorized`, `ApiNotF
 ne connaît ni `HttpResponse` ni template. Les GET sont réessayés une fois (backoff
 200 ms) sur panne réseau ou 5xx ; aucun POST ne l'est.
 
-Seules les lectures sont implémentées ici (S1, sync) : `tick`, `halt`, `resume` et
-`deploy` viendront avec les jobs admin (`HEDGE_FUND_API_WRITE`), où le worker est le
-seul à détenir le token.
+Les lectures (`list_funds`, `get_fund`, `get_ledger`) servent la synchronisation ; les
+écritures livrées ici sont `tick`, `halt_fund` et `resume_fund` (les routes `--write` de
+l'API). `deploy` et les mandates viendront avec leur formulaire. Un POST n'est **jamais**
+réessayé : une écriture rejouée d'elle-même ferait double emploi.
 """
 
 from __future__ import annotations
@@ -142,6 +143,16 @@ class LedgerResponse(BaseModel):
     points: list[LedgerPoint] = Field(default_factory=list)
 
 
+class TickResponse(BaseModel):
+    """`POST /api/paper/funds/{name}/tick` : le fonds après le tick, et la session écrite
+    (`SessionRecord` brut, gardé tel quel — l'UI n'en lit que `session` et `nav`)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    fund: FundSummary
+    record: dict[str, Any] = Field(default_factory=dict)
+
+
 # --- Client -----------------------------------------------------------------
 
 
@@ -199,7 +210,41 @@ class HedgeFundClient:
         params = {"since": since} if since else None
         return self._payload(self._get(f"{FUNDS_PATH}/{_slug(name)}/ledger", params=params), LedgerResponse)
 
+    # -- écritures (PRD §5.1.3 — routes `--write` de l'API) -----------------
+
+    def tick(self, name: str, *, session: str | None = None, again: bool = False) -> TickResponse:
+        """Avance le fonds d'une session (`POST …/{name}/tick`).
+
+        `409` (`ApiConflict`) quand rien n'est dû : c'est la réponse normale d'un fonds
+        déjà à jour, pas une panne. Le corps est vide par défaut — l'API prend alors la
+        prochaine séance non enregistrée.
+        """
+        body: dict[str, Any] = {}
+        if session:
+            body["session"] = session
+        if again:
+            body["again"] = True
+        path = f"{FUNDS_PATH}/{_slug(name)}/tick"
+        return self._payload(self._post(path, json=body or None), TickResponse)
+
+    def halt_fund(self, name: str, reason: str) -> FundSummary:
+        """Met le kill-switch (`POST …/{name}/halt`) : les ticks refusent de trader."""
+        path = f"{FUNDS_PATH}/{_slug(name)}/halt"
+        return self._payload(self._post(path, json={"reason": reason}), FundSummary)
+
+    def resume_fund(self, name: str) -> FundSummary:
+        """Lève le kill-switch (`POST …/{name}/resume`) : le fonds peut retrader."""
+        return self._payload(self._post(f"{FUNDS_PATH}/{_slug(name)}/resume"), FundSummary)
+
     # -- interne ------------------------------------------------------------
+
+    def _post(self, path: str, *, json: dict[str, Any] | None = None) -> httpx.Response:
+        """POST sans second essai : une écriture ne se rejoue pas d'elle-même."""
+        try:
+            response = self._client.post(path, json=json)
+        except httpx.HTTPError as exc:  # réseau coupé, délai dépassé, DNS…
+            raise ApiUnavailable(f"API injoignable : {exc}") from exc
+        return self._checked(response)
 
     def _get(self, path: str, *, params: dict[str, str] | None = None) -> httpx.Response:
         """GET avec deux essais au plus, sur panne réseau ou 5xx seulement."""

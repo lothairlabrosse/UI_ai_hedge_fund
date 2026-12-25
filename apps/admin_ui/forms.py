@@ -1,8 +1,9 @@
-"""Formulaires du back-office : clients (invitation, édition, affectation) et portefeuilles.
+"""Formulaires du back-office : clients (invitation, édition, affectation), portefeuilles, halte.
 
 Les règles du PRD y sont tenues côté formulaire, pas en erreur 500 : un e-mail déjà pris est
 refusé à l'invitation, un client qui a déjà un portefeuille ne peut en recevoir un second
-sans cocher « remplacer » (§5.1.1, §8.2).
+sans cocher « remplacer » (§5.1.1, §8.2), une halte sans raison de trois caractères est
+refusée avant d'atteindre la file de jobs (§5.1.3).
 """
 
 from __future__ import annotations
@@ -165,3 +166,27 @@ class PortfolioForm(forms.ModelForm):
                     f"Ce client a déjà un portefeuille ({clash}) — retirez-le d'abord de ce client."
                 )
         return client
+
+
+class HaltForm(forms.Form):
+    """Halte d'un fonds (PRD §5.1.3) : la raison est obligatoire, trois caractères au moins.
+
+    Elle part dans `Job.payload`, se lit dans le journal d'audit (`job.halt.requested`) et
+    s'écrit telle quelle dans le kill-switch du fonds côté API.
+    """
+
+    reason = forms.CharField(
+        label="Raison de la halte",
+        min_length=3,
+        max_length=200,
+        widget=forms.TextInput(attrs={**TEXT, "placeholder": "ex. drawdown -8 % sur 3 séances"}),
+        error_messages={
+            "required": "La raison est obligatoire : le kill-switch doit pouvoir se lire.",
+            "min_length": "Trois caractères au moins.",
+        },
+        help_text="Journalisée, et écrite dans le kill-switch du fonds côté API.",
+    )
+
+    def clean_reason(self) -> str:
+        """Une raison sur une ligne, espaces resserrés : elle se lit dans l'audit et l'API."""
+        return " ".join(self.cleaned_data["reason"].split())

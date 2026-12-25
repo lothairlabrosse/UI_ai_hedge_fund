@@ -51,6 +51,19 @@ class Portfolio(models.Model):
     created_at = models.DateTimeField(_("créé le"), auto_now_add=True)
     updated_at = models.DateTimeField(_("mis à jour le"), auto_now=True)
     last_synced_at = models.DateTimeField(_("dernière synchronisation"), null=True, blank=True)
+    # Miroir de ce que l'API dit du fonds, recopié à chaque sync et à chaque action (halt,
+    # resume, tick) : badge `HALTED` / `RUNNING` sans appel API à l'affichage (PRD §5.1.2).
+    api_halted = models.CharField(
+        _("kill-switch (raison)"),
+        max_length=200,
+        blank=True,
+        help_text=_("Raison de la halte telle que l'API l'écrit ; vide = le fonds peut trader."),
+    )
+    api_running = models.BooleanField(
+        _("runner actif"),
+        default=False,
+        help_text=_("Un runner tient le fonds côté API (champ `running` de `FundSummary`)."),
+    )
 
     class Meta:
         verbose_name = _("portefeuille")
@@ -143,16 +156,20 @@ class SyncRun(models.Model):
 
 
 class Job(models.Model):
-    """Une action admin mise en file (django-rq) : sync, tick, deploy, verify (PRD §6.6).
+    """Une action admin mise en file (django-rq) : sync, tick, halt, resume, deploy, verify (PRD §6.6).
 
     Le job suit la file : `queued` à la création, `running` quand le worker l'attrape,
     puis `ok` ou `error`. Un `409` de l'API (« rien à faire ») est un `ok` avec un
-    message neutre ; `result` garde ce que le worker a renvoyé.
+    message neutre ; `payload` porte la demande de l'admin (la raison d'une halte),
+    `result` ce que le worker a renvoyé. `requested_by` vide = action système
+    (vérification planifiée de la chaîne).
     """
 
     class Kind(models.TextChoices):
         SYNC = "sync", _("Synchronisation")
         TICK = "tick", _("Tick (LLM)")
+        HALT = "halt", _("Halte")
+        RESUME = "resume", _("Reprise")
         DEPLOY = "deploy", _("Déploiement")
         VERIFY = "verify", _("Vérification")
 
@@ -180,6 +197,7 @@ class Job(models.Model):
         verbose_name=_("demandé par"),
     )
     status = models.CharField(_("statut"), max_length=16, choices=Status.choices, default=Status.QUEUED)
+    payload = models.JSONField(_("demande"), default=dict, blank=True)
     message = models.TextField(_("message"), blank=True)
     result = models.JSONField(_("résultat"), default=dict, blank=True)
     created_at = models.DateTimeField(_("créé le"), auto_now_add=True)

@@ -1,4 +1,4 @@
-{# Suivi d'un job admin (PRD §6.6) : statut, message, résultat. Inclus par la carte « Synchro ». #}
+{# Suivi d'un job admin (PRD §6.6) : statut, message, résultat. Inclus par les cartes « Synchro » et « Actions ». #}
 <div class="mt-3 rounded-input border {% if job.status == 'error' %}border-down/40 bg-down/10{% elif job.status == 'ok' %}border-up/30 bg-up/5{% else %}border-accent/30 bg-accent/5{% endif %} px-3 py-2 text-[13px]" role="status" aria-live="polite">
   <div class="flex items-center justify-between gap-2">
     <span class="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">

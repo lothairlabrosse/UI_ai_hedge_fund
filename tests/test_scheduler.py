@@ -10,6 +10,7 @@ sont réels.
 from __future__ import annotations
 
 import hashlib
+from types import SimpleNamespace
 
 import pytest
 import respx
@@ -94,12 +95,29 @@ def test_the_cron_config_registers_the_periodic_sync(settings):
     plan = DjangoCronScheduler()
     plan.load_config_from_file("config.cron")
 
-    (cron_job,) = plan.get_jobs()
+    scheduled = {job.name: job for job in plan.get_jobs()}
+    cron_job = scheduled[scheduler.CRON_JOB_NAME]
     assert cron_job.func_name == "apps.portfolios.scheduler.sync_pending_portfolios"
-    assert cron_job.name == scheduler.CRON_JOB_NAME == "sync_portfolios"
+    assert cron_job.name == "sync_portfolios"
     assert cron_job.queue_name == jobs.SYNC_QUEUE == "default"
     assert cron_job.interval == settings.SCHEDULER_SYNC_INTERVAL == 15 * 60
     assert cron_job.cron is None and cron_job.args == () and cron_job.kwargs == {}
+    assert cron_job.job_options["job_timeout"] == scheduler.BATCH_TIMEOUT
+
+
+def test_the_cron_config_registers_the_daily_ledger_verification():
+    """Le second job planifié : la chaîne d'empreintes relue chaque jour à 06:00 (PRD §9.7)."""
+    plan = DjangoCronScheduler()
+    plan.load_config_from_file("config.cron")
+
+    scheduled = {job.name: job for job in plan.get_jobs()}
+    assert set(scheduled) == {scheduler.CRON_JOB_NAME, scheduler.VERIFY_CRON_JOB_NAME}
+    cron_job = scheduled[scheduler.VERIFY_CRON_JOB_NAME]
+    assert cron_job.func_name == "apps.portfolios.scheduler.verify_all_ledgers"
+    assert cron_job.name == "verify_ledgers"
+    assert cron_job.queue_name == jobs.SYNC_QUEUE == "default"
+    assert cron_job.cron == "0 6 * * *" and cron_job.interval is None
+    assert cron_job.args == () and cron_job.kwargs == {}
     assert cron_job.job_options["job_timeout"] == scheduler.BATCH_TIMEOUT
 
 
@@ -230,3 +248,72 @@ def test_the_scheduled_sync_survives_an_unexpected_crash(alpha, beta, api_settin
 
     assert summary == {"portfolios": 2, "points_added": 1, "partial": 0, "errors": 1}
     assert beta.points.count() == 1
+
+
+# --- La vérification quotidienne de la chaîne (PRD §5.1.3, §9.7) -----------
+
+
+class FakeQueue:
+    """File RQ de test : elle note les mises en file (`boom` simule un Redis muet)."""
+
+    def __init__(self, boom: Exception | None = None) -> None:
+        self.calls: list[tuple] = []
+        self.boom = boom
+
+    def enqueue(self, func, *args, **kwargs):
+        if self.boom is not None:
+            raise self.boom
+        self.calls.append((func, args, kwargs))
+        return SimpleNamespace(id=f"rq-{len(self.calls)}")
+
+
+@pytest.fixture
+def queue(monkeypatch):
+    fake = FakeQueue()
+    monkeypatch.setattr(jobs, "get_queue", lambda name: fake)
+    return fake
+
+
+def test_the_daily_verification_queues_one_job_per_active_portfolio(alpha, beta, queue):
+    """Un `Job` par portefeuille actif : sans acteur, sans audit, la tâche n'appelle pas l'API."""
+    Portfolio.objects.create(name="archived", is_active=False)
+
+    summary = scheduler.verify_all_ledgers()
+
+    assert summary == {"portfolios": 2, "queued": 2, "errors": 0}
+    jobs_queued = Job.objects.order_by("portfolio__name")
+    assert [(job.kind, job.status, job.payload, job.requested_by) for job in jobs_queued] == [
+        (Job.Kind.VERIFY, Job.Status.QUEUED, {}, None),
+        (Job.Kind.VERIFY, Job.Status.QUEUED, {}, None),
+    ]
+    assert {job.portfolio.name for job in jobs_queued} == {"alpha", "beta"}
+    assert [call[0] for call in queue.calls] == [jobs.run_verify, jobs.run_verify]
+    assert queue.calls[0][1] == (jobs_queued[0].pk,)
+    assert queue.calls[0][2] == {"job_timeout": jobs.VERIFY_TIMEOUT}
+    assert AuditLog.objects.count() == 0  # action système : personne à créditer
+
+
+def test_the_daily_verification_does_not_stack_a_second_job(alpha, beta, queue):
+    """Une vérification déjà en file n'est pas doublée : son verdict suffira."""
+    Job.objects.create(kind=Job.Kind.VERIFY, portfolio=alpha, status=Job.Status.RUNNING)
+
+    summary = scheduler.verify_all_ledgers()
+
+    assert summary == {"portfolios": 2, "queued": 1, "errors": 0}
+    assert Job.objects.filter(portfolio=alpha).count() == 1
+    assert Job.objects.filter(portfolio=beta).count() == 1
+
+
+def test_the_daily_verification_reports_a_dead_queue(alpha, beta, monkeypatch):
+    """Redis muet : chaque `Job` porte la raison en `error`, la tâche ne lève pas."""
+    monkeypatch.setattr(jobs, "get_queue", lambda name: FakeQueue(boom=OSError("redis down")))
+
+    summary = scheduler.verify_all_ledgers()
+
+    assert summary == {"portfolios": 2, "queued": 0, "errors": 2}
+    assert set(Job.objects.values_list("status", flat=True)) == {Job.Status.ERROR}
+
+
+def test_the_daily_verification_is_harmless_without_a_portfolio(queue):
+    assert scheduler.verify_all_ledgers() == {"portfolios": 0, "queued": 0, "errors": 0}
+    assert queue.calls == [] and Job.objects.count() == 0

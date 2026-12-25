@@ -152,6 +152,17 @@
     @apply inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px] leading-5;
   }
 
+  /* Modale native `<dialog>` (halte d'un fonds, PRD §5.1.3 / F3) : le navigateur gère le
+   * focus piégé, Échap et le retour du focus ; ici, seulement la peau et le voile. */
+  .dialog {
+    @apply max-w-md rounded-card border border-border bg-surface p-5 text-text shadow-card;
+    width: calc(100% - 2rem);
+  }
+
+  .dialog::backdrop {
+    background: rgb(0 0 0 / 0.6);
+  }
+
   /* Halo des écrans d'authentification : radial cyan/émeraude à ~6-10 % (PRD §7.3). */
   .auth-glow {
     background:

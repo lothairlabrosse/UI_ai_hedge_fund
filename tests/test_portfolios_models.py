@@ -206,8 +206,9 @@ def test_a_job_is_queued_until_the_worker_picks_it_up(portfolio, admin_user):
     assert job.get_kind_display() in str(job) and job.get_status_display() in str(job)
 
 
-def test_the_four_job_kinds_are_the_admin_actions(portfolio):
-    assert set(Job.Kind.values) == {"sync", "tick", "deploy", "verify"}
+def test_the_job_kinds_are_the_admin_actions(portfolio):
+    """Une espèce par action du back-office (PRD §5.1.3) + la vérification du ledger."""
+    assert set(Job.Kind.values) == {"sync", "tick", "halt", "resume", "deploy", "verify"}
     assert set(Job.Status.values) == {"queued", "running", "ok", "error"}
 
 

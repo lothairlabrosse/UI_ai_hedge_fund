@@ -7,6 +7,7 @@ Aucun serveur n'est lancé : `respx` intercepte httpx et rend les réponses du m
 from __future__ import annotations
 
 import hashlib
+import json
 
 import httpx
 import pytest
@@ -274,3 +275,95 @@ def test_the_client_takes_its_defaults_from_the_settings(settings):
 
 def test_a_fund_name_cannot_walk_out_of_its_path():
     assert api_client._slug("../etc/passwd") == "..%2Fetc%2Fpasswd"
+
+
+# --- Écritures (PRD §5.1.3 — routes `--write` de l'API) ---------------------
+
+
+def tick_payload(session: str = "2026-01-19") -> dict:
+    """`POST …/tick` : le fonds après le tick et la `SessionRecord` écrite."""
+    return {
+        "fund": fund_row(sessions=3, last_session=session, nav=102500.0),
+        "record": {"session": session, "nav": 102500.0, "hash": "a" * 64},
+    }
+
+
+@respx.mock
+def test_tick_posts_an_empty_body_and_reads_the_session(api):
+    """Sans corps, l'API prend la prochaine séance non enregistrée ; `record` arrive brut."""
+    route = respx.post(f"{API}/api/paper/funds/{NAME}/tick").respond(200, json=tick_payload())
+
+    answer = api.tick(NAME)
+
+    assert answer.fund.sessions == 3 and answer.fund.last_session == "2026-01-19"
+    assert answer.record["session"] == "2026-01-19"
+    request = route.calls.last.request
+    assert request.headers["authorization"] == f"Bearer {TOKEN}"
+    assert request.content == b""
+
+
+@respx.mock
+def test_tick_can_ask_for_a_session_and_a_replay(api):
+    route = respx.post(f"{API}/api/paper/funds/{NAME}/tick").respond(200, json=tick_payload())
+
+    api.tick(NAME, session="2026-01-19", again=True)
+
+    assert json.loads(route.calls.last.request.content) == {"session": "2026-01-19", "again": True}
+
+
+@respx.mock
+def test_a_409_on_tick_is_a_conflict_and_keeps_the_api_reason(api):
+    """Rien de dû : un `409` typé, que le job traduit en message neutre (pas une panne)."""
+    respx.post(f"{API}/api/paper/funds/{NAME}/tick").respond(409, json={"detail": "aucune session due"})
+
+    with pytest.raises(ApiConflict) as caught:
+        api.tick(NAME)
+
+    assert "aucune session due" in str(caught.value)
+
+
+@respx.mock
+def test_halt_posts_the_reason_and_resume_posts_nothing(api):
+    """`halt` envoie la raison (elle se relit dans `halted`) ; `resume` n'a rien à dire."""
+    halt = respx.post(f"{API}/api/paper/funds/{NAME}/halt").respond(
+        200, json=fund_row(halted="drawdown -8 %")
+    )
+    resume = respx.post(f"{API}/api/paper/funds/{NAME}/resume").respond(200, json=fund_row(halted=None))
+
+    assert api.halt_fund(NAME, "drawdown -8 %").halted == "drawdown -8 %"
+    assert json.loads(halt.calls.last.request.content) == {"reason": "drawdown -8 %"}
+    assert api.resume_fund(NAME).halted is None
+    assert resume.calls.last.request.content == b""
+
+
+@respx.mock
+def test_a_write_is_never_replayed_on_a_network_error(api):
+    """Réseau coupé sur un POST : aucun second essai — rejouer doublerait la séance."""
+    route = respx.post(f"{API}/api/paper/funds/{NAME}/tick").mock(side_effect=httpx.ConnectError("boom"))
+
+    with pytest.raises(ApiUnavailable) as caught:
+        api.tick(NAME)
+
+    assert route.call_count == 1  # un GET, lui, aurait été tenté deux fois
+    assert "injoignable" in str(caught.value)
+
+
+@respx.mock
+def test_a_5xx_on_a_write_is_not_retried_either(api):
+    """Un 503 sur un POST n'est pas rejoué : le worker clôt le job en erreur, l'admin décide."""
+    route = respx.post(f"{API}/api/paper/funds/{NAME}/resume").respond(503, json={"detail": "moteur en vrac"})
+
+    with pytest.raises(ApiUnavailable):
+        api.resume_fund(NAME)
+
+    assert route.call_count == 1
+
+
+@respx.mock
+def test_a_write_on_a_missing_fund_is_a_404(api):
+    respx.post(f"{API}/api/paper/funds/{NAME}/halt").respond(
+        404, json={"detail": "fonds inconnu : momentum-cac40"}
+    )
+
+    with pytest.raises(ApiNotFound):
+        api.halt_fund(NAME, "raison assez longue")
