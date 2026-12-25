@@ -367,3 +367,83 @@ def test_a_write_on_a_missing_fund_is_a_404(api):
 
     with pytest.raises(ApiNotFound):
         api.halt_fund(NAME, "raison assez longue")
+
+
+# --- Mandates et déploiement (PRD §5.1.3, §5.1.4) --------------------------
+
+
+def mandate_row(name: str = "momentum", **overrides) -> dict:
+    """Une ligne de `GET /api/paper/mandates` : nom, chemin, définition ou erreur."""
+    row = {"name": name, "path": f"/mandates/{name}.yaml", "spec": {"name": name}, "error": None}
+    row.update(overrides)
+    return row
+
+
+@respx.mock
+def test_list_mandates_parses_each_row_and_keeps_the_broken_ones(api):
+    """Un mandate illisible reste listé, avec la raison : le formulaire dit ce qui ne se déploie pas."""
+    respx.get(f"{API}/api/paper/mandates").respond(
+        200,
+        json={
+            "root": "/mandates",
+            "mandates": [
+                mandate_row("momentum"),
+                mandate_row("casse", spec=None, error="strategies: field required"),
+            ],
+        },
+    )
+
+    mandates = api.list_mandates()
+
+    assert [entry.name for entry in mandates] == ["momentum", "casse"]
+    assert mandates[0].spec == {"name": "momentum"} and mandates[0].error is None
+    assert mandates[1].spec is None and "strategies" in mandates[1].error
+
+
+@respx.mock
+def test_deploy_fund_posts_the_name_the_mandate_and_the_universe(api):
+    """`POST /api/paper/funds` : le nom du mandate, pas un chemin ; la réponse est le fonds créé."""
+    route = respx.post(f"{API}/api/paper/funds").respond(
+        201, json={**fund_row(name="momentum-cac40", sessions=0, nav=None, last_session=None), "deployed": {}}
+    )
+
+    fund = api.deploy_fund("momentum-cac40", "momentum", ["AI.PA", "MC.PA"])
+
+    assert fund.name == "momentum-cac40" and fund.sessions == 0
+    body = json.loads(route.calls.last.request.content)
+    assert body == {"name": "momentum-cac40", "mandate": "momentum", "universe": ["AI.PA", "MC.PA"]}
+    assert route.calls.last.request.headers["authorization"] == f"Bearer {TOKEN}"
+
+
+@respx.mock
+def test_a_deploy_refusal_keeps_the_api_reason_as_a_typed_error(api):
+    """409 fonds déjà déployé, 422 nom refusé, 404 mandate inconnu : trois erreurs typées."""
+    respx.post(f"{API}/api/paper/funds").mock(
+        side_effect=[
+            httpx.Response(409, json={"detail": "paper fund 'x' already exists"}),
+            httpx.Response(422, json={"detail": "universe is empty"}),
+            httpx.Response(404, json={"detail": "inconnu: no saved mandate"}),
+        ]
+    )
+
+    with pytest.raises(ApiConflict) as conflict:
+        api.deploy_fund("x", "momentum", ["AI.PA"])
+    assert "already exists" in str(conflict.value)
+
+    with pytest.raises(ApiValidation) as invalid:
+        api.deploy_fund("x", "momentum", [])
+    assert "universe" in str(invalid.value)
+
+    with pytest.raises(ApiNotFound):
+        api.deploy_fund("x", "inconnu", ["AI.PA"])
+
+
+@respx.mock
+def test_a_deploy_failure_is_not_retried(api):
+    """Réseau coupé sur le POST : un seul appel — rejouer pourrait créer deux fois le même fonds."""
+    route = respx.post(f"{API}/api/paper/funds").mock(side_effect=httpx.ConnectError("boom"))
+
+    with pytest.raises(ApiUnavailable):
+        api.deploy_fund("nouveau", "momentum", ["AI.PA"])
+
+    assert route.call_count == 1

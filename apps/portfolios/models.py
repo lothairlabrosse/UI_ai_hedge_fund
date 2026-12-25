@@ -10,6 +10,8 @@ tient ses comptes (USD ou EUR, cf. `apps.core.currencies`), l'UI la suit à l'af
 
 from __future__ import annotations
 
+import json
+
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
@@ -217,3 +219,41 @@ class Job(models.Model):
     def is_finished(self) -> bool:
         """Vrai dès que le worker a rendu son verdict (`ok` ou `error`) : le suivi s'arrête."""
         return self.status in {self.Status.OK, self.Status.ERROR}
+
+
+class Mandate(models.Model):
+    """Un mandate enregistré côté API, recopié en base par la synchro (PRD §5.1.3, §5.1.4).
+
+    Le formulaire de déploiement lit cette table — aucune vue n'appelle l'API. `spec` est la
+    définition telle que l'API la donne (le YAML en JSON) ; `None` et un `error` non vide
+    disent qu'un mandate ne se charge pas côté API, et pourquoi. `synced_at` est la dernière
+    fois que la liste a été relue (`sync.refresh_mandates`).
+    """
+
+    name = models.CharField(
+        _("nom"), max_length=100, unique=True, help_text=_("Le nom du mandate, dossier côté API.")
+    )
+    path = models.CharField(_("chemin"), max_length=255, blank=True)
+    spec = models.JSONField(_("mandate"), null=True, blank=True)
+    error = models.CharField(_("erreur"), max_length=255, blank=True)
+    synced_at = models.DateTimeField(_("synchronisé le"), default=timezone.now)
+
+    class Meta:
+        verbose_name = _("mandate")
+        verbose_name_plural = _("mandates")
+        ordering = ["name"]
+
+    def __str__(self) -> str:
+        return self.name
+
+    @property
+    def is_valid(self) -> bool:
+        """Vrai si l'API sait charger ce mandate : seuls ceux-là se déploient."""
+        return not self.error
+
+    @property
+    def spec_preview(self) -> str:
+        """La définition telle qu'elle se lit (JSON indenté) — l'aperçu repliable du formulaire."""
+        if not self.spec:
+            return ""
+        return json.dumps(self.spec, indent=2, ensure_ascii=False)

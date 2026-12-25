@@ -6,6 +6,7 @@
 {% block page_subtitle %}Les fonds mappés — slug côté API, client affecté, points synchronisés.{% endblock %}
 
 {% block page_actions %}
+  <a href="{% url 'admin_portfolio_deploy' %}" class="btn-ghost">Déployer un fonds</a>
   <a href="{% url 'admin_portfolio_create' %}" class="btn-primary">Nouveau portefeuille</a>
 {% endblock %}
 
@@ -69,6 +70,6 @@
       </p>
     {% endif %}
   {% else %}
-    {% include "components/empty_state.html" with icon="◇" title="Aucun portefeuille mappé" body="Créez un mapping : le slug correspond au fonds côté API, le client et la devise se règlent ici." %}
+    {% include "components/empty_state.html" with icon="◇" title="Aucun portefeuille mappé" body="Créez un mapping (le slug correspond au fonds côté API) ou déployez un mandate : le fonds naît côté API puis se mappe ici." %}
   {% endif %}
 {% endblock %}

@@ -11,10 +11,10 @@ Les erreurs de l'API sont typées (`ApiUnavailable`, `ApiUnauthorized`, `ApiNotF
 ne connaît ni `HttpResponse` ni template. Les GET sont réessayés une fois (backoff
 200 ms) sur panne réseau ou 5xx ; aucun POST ne l'est.
 
-Les lectures (`list_funds`, `get_fund`, `get_ledger`) servent la synchronisation ; les
-écritures livrées ici sont `tick`, `halt_fund` et `resume_fund` (les routes `--write` de
-l'API). `deploy` et les mandates viendront avec leur formulaire. Un POST n'est **jamais**
-réessayé : une écriture rejouée d'elle-même ferait double emploi.
+Les lectures (`list_funds`, `get_fund`, `get_ledger`, `list_mandates`) servent la
+synchronisation et le formulaire de déploiement ; les écritures livrées ici sont `tick`,
+`halt_fund`, `resume_fund` et `deploy_fund` (les routes `--write` de l'API). Un POST n'est
+**jamais** réessayé : une écriture rejouée d'elle-même ferait double emploi.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 logger = logging.getLogger(__name__)
 
 FUNDS_PATH = "/api/paper/funds"
+MANDATES_PATH = "/api/paper/mandates"
 HEALTH_PATH = "/health"
 
 RETRY_ATTEMPTS = 2  # un GET, deux essais au plus (PRD §6.2)
@@ -143,6 +144,28 @@ class LedgerResponse(BaseModel):
     points: list[LedgerPoint] = Field(default_factory=list)
 
 
+class MandateEntry(BaseModel):
+    """Un mandate enregistré côté API : sa définition (le YAML en JSON), ou pourquoi il ne
+    se charge pas (`error`). `spec` est gardé tel quel — le formulaire de déploiement
+    l'affiche, rien ici ne l'interprète."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: str
+    path: str = ""
+    spec: dict[str, Any] | None = None
+    error: str | None = None
+
+
+class MandatesResponse(BaseModel):
+    """`GET /api/paper/mandates` : la racine des mandates et la liste."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    root: str = ""
+    mandates: list[MandateEntry] = Field(default_factory=list)
+
+
 class TickResponse(BaseModel):
     """`POST /api/paper/funds/{name}/tick` : le fonds après le tick, et la session écrite
     (`SessionRecord` brut, gardé tel quel — l'UI n'en lit que `session` et `nav`)."""
@@ -210,6 +233,10 @@ class HedgeFundClient:
         params = {"since": since} if since else None
         return self._payload(self._get(f"{FUNDS_PATH}/{_slug(name)}/ledger", params=params), LedgerResponse)
 
+    def list_mandates(self) -> list[MandateEntry]:
+        """Les mandates enregistrés (`GET /api/paper/mandates`) — les définitions déployables."""
+        return self._payload(self._get(MANDATES_PATH), MandatesResponse).mandates
+
     # -- écritures (PRD §5.1.3 — routes `--write` de l'API) -----------------
 
     def tick(self, name: str, *, session: str | None = None, again: bool = False) -> TickResponse:
@@ -235,6 +262,16 @@ class HedgeFundClient:
     def resume_fund(self, name: str) -> FundSummary:
         """Lève le kill-switch (`POST …/{name}/resume`) : le fonds peut retrader."""
         return self._payload(self._post(f"{FUNDS_PATH}/{_slug(name)}/resume"), FundSummary)
+
+    def deploy_fund(self, name: str, mandate: str, universe: list[str]) -> FundDetail:
+        """Déploie un mandate à un univers (`POST /api/paper/funds`) — jamais rejoué.
+
+        `mandate` est le **nom** d'un mandate enregistré (`list_mandates`), jamais un chemin :
+        le serveur ne lit pas un fichier choisi par l'appelant. `404` = mandate inconnu,
+        `409` = un fonds de ce nom existe déjà, `422` = nom ou univers refusé.
+        """
+        body = {"name": name, "mandate": mandate, "universe": list(universe)}
+        return self._payload(self._post(FUNDS_PATH, json=body), FundDetail)
 
     # -- interne ------------------------------------------------------------
 

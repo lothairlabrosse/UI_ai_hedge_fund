@@ -18,7 +18,7 @@ from django.utils import timezone
 
 from apps.core.models import AuditLog
 from apps.portfolios import api_client, jobs
-from apps.portfolios.models import Job, LedgerPoint, Portfolio, SyncRun
+from apps.portfolios.models import Job, LedgerPoint, Mandate, Portfolio, SyncRun
 
 pytestmark = pytest.mark.django_db
 
@@ -58,11 +58,30 @@ def chain(sessions: list[str], *, broken_at: str | None = None) -> dict:
 def mock_market(
     sessions: list[str], *, fund_sessions: int | None = None, broken_at: str | None = None
 ) -> None:
-    """Branche les deux routes de l'API sur le même ledger."""
+    """Branche les deux routes de l'API sur le même ledger, mandates compris (la sync les relit)."""
     respx.get(f"{BASE}/api/paper/funds/{NAME}").respond(
         200, json=fund_payload(len(sessions) if fund_sessions is None else fund_sessions)
     )
     respx.get(f"{BASE}/api/paper/funds/{NAME}/ledger").respond(200, json=chain(sessions, broken_at=broken_at))
+    mock_mandates()
+
+
+def mandate_payload(name: str = "momentum", **extra) -> dict:
+    """Un mandate tel que `GET /api/paper/mandates` le liste : nom, chemin, définition, erreur."""
+    return {
+        "name": name,
+        "path": f"/mandates/{name}.yaml",
+        "spec": {"name": name, "capital": 100000.0, "strategies": [{"name": "momentum", "weight": 1.0}]},
+        "error": None,
+        **extra,
+    }
+
+
+def mock_mandates(*entries: dict) -> None:
+    """`GET /api/paper/mandates` : les mandates enregistrés (un `momentum` par défaut)."""
+    respx.get(f"{BASE}/api/paper/mandates").respond(
+        200, json={"root": "/mandates", "mandates": list(entries) or [mandate_payload()]}
+    )
 
 
 class FakeQueue:
@@ -207,6 +226,7 @@ def test_the_worker_keeps_a_broken_chain_as_a_warning(portfolio, queue, api_sett
 @respx.mock
 def test_the_worker_marks_an_unreachable_api_as_an_error(portfolio, queue, api_settings):
     respx.get(f"{BASE}/api/paper/funds/{NAME}").respond(503)
+    mock_mandates()
     job = jobs.enqueue_sync(portfolio)
 
     jobs.run_sync(job.pk)
@@ -324,13 +344,23 @@ def test_a_non_sync_job_renders_the_actions_card(admin_client, portfolio):
     assert f'hx-get="{reverse("admin_job_progress", args=[job.pk])}"' in body
 
 
-def test_a_job_without_a_portfolio_falls_back_to_the_plain_job_fragment(admin_client):
-    """`deploy` n'a pas encore de portefeuille : il n'y a aucune carte à re-rendre, juste le job."""
-    job = Job.objects.create(kind=Job.Kind.DEPLOY)
+def test_a_deploy_job_renders_its_own_card_without_a_portfolio(admin_client):
+    """`deploy` n'a pas encore de portefeuille : sa carte à lui, ni « Actions » ni « Synchro »."""
+    job = Job.objects.create(kind=Job.Kind.DEPLOY, payload={"name": "nouveau-fonds", "mandate": "momentum"})
 
     body = admin_client.get(reverse("admin_job_progress", args=[job.pk])).content.decode()
 
-    assert f"Job #{job.pk}" in body and 'id="actions"' not in body and 'id="synchro"' not in body
+    assert f"Job #{job.pk}" in body and 'id="deploy"' in body
+    assert 'id="actions"' not in body and 'id="synchro"' not in body
+
+
+def test_a_job_without_a_portfolio_falls_back_to_the_plain_job_fragment(admin_client):
+    """Hors déploiement, un job sans portefeuille (portefeuille supprimé) n'a plus de carte : le job seul."""
+    job = Job.objects.create(kind=Job.Kind.TICK)
+
+    body = admin_client.get(reverse("admin_job_progress", args=[job.pk])).content.decode()
+
+    assert f"Job #{job.pk}" in body and 'id="actions"' not in body and 'id="deploy"' not in body
 
 
 def test_the_portfolio_detail_shows_the_button_and_follows_the_job(admin_client, portfolio, queue):
@@ -784,3 +814,316 @@ def test_the_actions_card_says_when_writes_are_disabled(admin_client, portfolio,
 
     assert "Écriture désactivée" in body and "HEDGE_FUND_API_WRITE=0" in body
     assert f'action="{reverse("admin_portfolio_verify", args=[portfolio.name])}"' in body
+
+
+# --- Déployer un fonds (PRD §5.1.3, F5) -------------------------------------
+
+NEW_NAME = "nouveau-fonds"
+
+
+@pytest.fixture
+def mandates(db):
+    """Ce qu'une synchro laisse en base : un mandate déployable, un illisible avec sa raison."""
+    Mandate.objects.create(name="momentum", path="/mandates/momentum.yaml", spec=mandate_payload()["spec"])
+    Mandate.objects.create(name="casse", spec=None, error="strategies: field required")
+    return Mandate.objects.all()
+
+
+def deploy_payload(**extra) -> dict:
+    """`POST /api/paper/funds` : le fonds créé (`FundDetail`), tel que l'API le rend."""
+    row = {
+        **fund_payload(0),
+        "name": NEW_NAME,
+        "mandate": "momentum",
+        "universe": ["AI.PA"],
+        "running": False,
+        "halted": None,
+        "deployed": {},
+    }
+    row.update(extra)
+    return row
+
+
+def mock_deploy(**extra) -> None:
+    """`POST /api/paper/funds` → 201 : le fonds est né côté API."""
+    respx.post(f"{BASE}/api/paper/funds").respond(201, json=deploy_payload(**extra))
+
+
+def test_the_deploy_page_lists_the_valid_mandates_with_their_preview(admin_client, mandates, settings):
+    """Le formulaire lit la base : le mandate déployable avec son aperçu, l'illisible dit pourquoi."""
+    settings.HEDGE_FUND_API_WRITE = True
+
+    response = admin_client.get(reverse("admin_portfolio_deploy"))
+
+    body = response.content.decode()
+    assert response.status_code == 200
+    assert 'value="momentum"' in body and "Mandates disponibles" in body
+    assert "capital" in body and "100000.0" in body  # l'aperçu JSON du mandate (guillemets échappés)
+    assert 'value="casse"' not in body  # pas une option du select
+    assert "strategies: field required" in body  # mais l'admin lit pourquoi
+
+
+def test_the_deploy_page_says_when_no_mandate_was_synced_yet(admin_client, settings):
+    """Rien en base : le formulaire le dit et n'invite pas à cliquer dans le vide."""
+    settings.HEDGE_FUND_API_WRITE = True
+
+    body = admin_client.get(reverse("admin_portfolio_deploy")).content.decode()
+
+    assert "Aucun mandate déployable en base" in body
+    assert 'name="name"' not in body  # pas de formulaire sans mandate
+
+
+def test_the_deploy_form_enqueues_a_job_on_the_long_queue(
+    admin_client, admin_user, mandates, queues, write_settings, monkeypatch
+):
+    """Le POST empile `deploy` sur `long`, journalise, et la vue n'a pas touché à l'API."""
+    monkeypatch.setattr(
+        jobs.api_client, "HedgeFundClient", lambda *a, **k: pytest.fail("la vue a appelé l'API")
+    )
+
+    response = admin_client.post(
+        reverse("admin_portfolio_deploy"),
+        {"name": NEW_NAME, "mandate": "momentum", "universe": " ai.pa , mc.pa ai.pa "},
+    )
+
+    job = Job.objects.get()
+    assert response.status_code == 302
+    assert response["Location"] == reverse("admin_portfolio_deploy_status", args=[job.pk])
+    assert (job.kind, job.status, job.portfolio, job.requested_by) == (
+        Job.Kind.DEPLOY,
+        Job.Status.QUEUED,
+        None,
+        admin_user,
+    )
+    assert job.payload == {"name": NEW_NAME, "mandate": "momentum", "universe": ["AI.PA", "MC.PA"]}
+    (call,) = queues.calls
+    assert call[0] is jobs.run_deploy and call[1] == (job.pk,)
+    assert call[2] == {"job_timeout": write_settings.HEDGE_FUND_API_JOB_TIMEOUT}
+    assert queues.queues == [jobs.LONG_QUEUE] == ["long"]
+    entry = AuditLog.objects.get(action="job.deploy.requested")
+    assert (entry.actor, entry.target_type, entry.target_id) == (admin_user, "job", str(job.pk))
+    assert entry.detail == {
+        "name": NEW_NAME,
+        "mandate": "momentum",
+        "universe": ["AI.PA", "MC.PA"],
+        "status": "queued",
+    }
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ({"name": "Momentum CAC 40", "mandate": "momentum", "universe": "AI.PA"}, "Nom refusé"),
+        ({"name": "momentum.cac40", "mandate": "momentum", "universe": "AI.PA"}, "Nom refusé"),
+        ({"name": "-momentum", "mandate": "momentum", "universe": "AI.PA"}, "Nom refusé"),
+        ({"name": NAME, "mandate": "momentum", "universe": "AI.PA"}, "déjà mappé"),
+        ({"name": NEW_NAME, "mandate": "inconnu", "universe": "AI.PA"}, "pas déployable"),
+        ({"name": NEW_NAME, "mandate": "casse", "universe": "AI.PA"}, "pas déployable"),
+        ({"name": NEW_NAME, "mandate": "momentum", "universe": "  ,  "}, "Au moins un ticker"),
+        ({"name": NEW_NAME, "mandate": "momentum", "universe": "AI/PA"}, "Ticker refusé"),
+    ],
+)
+def test_a_bad_deploy_request_enqueues_nothing(
+    admin_client, portfolio, mandates, queue, write_settings, payload, message
+):
+    """Nom, mandate ou univers refusé : le formulaire le dit, aucun job, aucune ligne d'audit."""
+    response = admin_client.post(reverse("admin_portfolio_deploy"), payload)
+
+    assert response.status_code == 200 and message in response.content.decode()
+    assert Job.objects.count() == 0 and queue.calls == [] and not AuditLog.objects.exists()
+
+
+def test_a_deploy_is_refused_when_the_api_is_read_only(admin_client, mandates, queue, settings):
+    """`HEDGE_FUND_API_WRITE=0` : rien n'est mis en file, l'admin lit pourquoi."""
+    settings.HEDGE_FUND_API_WRITE = False
+
+    response = admin_client.post(
+        reverse("admin_portfolio_deploy"),
+        {"name": NEW_NAME, "mandate": "momentum", "universe": "AI.PA"},
+        follow=True,
+    )
+
+    assert "Écriture désactivée" in response.content.decode()
+    assert Job.objects.count() == 0 and queue.calls == [] and not AuditLog.objects.exists()
+
+
+def test_only_one_deploy_at_a_time(admin_client, mandates, queues, write_settings):
+    """Un second déploiement pendant qu'un job attend : renvoyé vers le suivi du premier."""
+    admin_client.post(
+        reverse("admin_portfolio_deploy"), {"name": "premier", "mandate": "momentum", "universe": "AI.PA"}
+    )
+    first = Job.objects.get()
+
+    response = admin_client.post(
+        reverse("admin_portfolio_deploy"),
+        {"name": "second", "mandate": "momentum", "universe": "MC.PA"},
+        follow=True,
+    )
+
+    assert response.redirect_chain[-1][0] == reverse("admin_portfolio_deploy_status", args=[first.pk])
+    assert "déjà en file" in response.content.decode()
+    assert Job.objects.count() == 1 and len(queues.calls) == 1 and AuditLog.objects.count() == 1
+
+
+def test_the_deploy_page_is_admin_only(client, admin_client, client_user, mandates, settings):
+    """Ni un client (403), ni un visiteur anonyme (login) : le formulaire de déploiement est admin."""
+    settings.HEDGE_FUND_API_WRITE = True
+    assert admin_client.get(reverse("admin_portfolio_deploy")).status_code == 200
+
+    client.force_login(client_user)
+    assert client.get(reverse("admin_portfolio_deploy")).status_code == 403
+    assert client.get(reverse("admin_portfolio_deploy_status", args=[1])).status_code == 403
+
+    client.logout()
+    response = client.get(reverse("admin_portfolio_deploy"))
+    assert response.status_code == 302 and "/login/" in response["Location"]
+
+
+def test_the_portfolio_list_offers_to_deploy_a_fund(admin_client, portfolio):
+    body = admin_client.get(reverse("admin_portfolio_list")).content.decode()
+
+    assert f'href="{reverse("admin_portfolio_deploy")}"' in body and "Déployer un fonds" in body
+
+
+def test_the_deploy_status_page_follows_the_job(admin_client, queue, write_settings):
+    """La page de suivi : la carte du job, son polling, le nom et l'univers demandés."""
+    job = jobs.enqueue_deploy(name=NEW_NAME, mandate="momentum", universe=["AI.PA", "MC.PA"])
+
+    response = admin_client.get(reverse("admin_portfolio_deploy_status", args=[job.pk]))
+
+    body = response.content.decode()
+    assert response.status_code == 200
+    assert f"Job #{job.pk}" in body and "Déploiement de" in body and "AI.PA, MC.PA" in body
+    assert f'hx-get="{reverse("admin_job_progress", args=[job.pk])}"' in body
+
+
+def test_the_deploy_status_page_only_knows_deploy_jobs(admin_client, portfolio):
+    job = Job.objects.create(kind=Job.Kind.TICK, portfolio=portfolio)
+
+    assert admin_client.get(reverse("admin_portfolio_deploy_status", args=[job.pk])).status_code == 404
+
+
+def test_the_deploy_fragment_polls_then_links_the_new_portfolio(admin_client, queue, write_settings):
+    """Tant que le job vit, la carte se re-rend ; au verdict, elle s'arrête et ouvre la fiche."""
+    job = jobs.enqueue_deploy(name=NEW_NAME, mandate="momentum", universe=["AI.PA"])
+
+    queued = admin_client.get(reverse("admin_job_progress", args=[job.pk])).content.decode()
+    assert 'hx-get="' in queued and 'id="deploy"' in queued and NEW_NAME in queued
+
+    portfolio = Portfolio.objects.create(name=NEW_NAME)
+    job.portfolio = portfolio
+    job.save(update_fields=["portfolio"])
+    jobs._close(job, Job.Status.OK, message=f"Fonds « {NEW_NAME} » déployé", result={})
+
+    done = admin_client.get(reverse("admin_job_progress", args=[job.pk])).content.decode()
+    assert "hx-get" not in done
+    assert f'href="{reverse("admin_portfolio_detail", args=[NEW_NAME])}"' in done
+
+
+# --- Le worker du déploiement : le fonds, le mapping, ou le refus -----------
+
+
+@respx.mock
+def test_the_deploy_worker_creates_the_fund_and_maps_the_portfolio(queue, write_settings):
+    """Le POST réussit : le fonds est né côté API, le portefeuille naît ici, l'état est recopié."""
+    mock_deploy(running=True)
+    job = jobs.enqueue_deploy(name=NEW_NAME, mandate="momentum", universe=["AI.PA"])
+
+    result = jobs.run_deploy(job.pk)
+
+    job.refresh_from_db()
+    portfolio = Portfolio.objects.get(name=NEW_NAME)
+    assert job.status == Job.Status.OK and job.is_finished
+    assert job.portfolio == portfolio  # le suivi suit la fiche désormais
+    assert job.message == f"Fonds « {NEW_NAME} » déployé (mandate momentum) : portefeuille mappé."
+    assert job.result == {
+        "name": NEW_NAME,
+        "mandate": "momentum",
+        "universe": ["AI.PA"],
+        "portfolio": portfolio.pk,
+        "created": True,
+    }
+    assert result == job.result
+    assert portfolio.api_running is True and portfolio.api_halted == ""
+
+
+@respx.mock
+def test_the_deploy_worker_reuses_an_existing_mapping(queue, write_settings):
+    """Un portefeuille de ce nom existait déjà (fond absent côté API) : le job le rattache."""
+    Portfolio.objects.create(name=NEW_NAME, display_name="Déjà là")
+    mock_deploy()
+    job = jobs.enqueue_deploy(name=NEW_NAME, mandate="momentum", universe=["AI.PA"])
+
+    jobs.run_deploy(job.pk)
+
+    job.refresh_from_db()
+    assert job.status == Job.Status.OK and job.result["created"] is False
+    assert Portfolio.objects.filter(name=NEW_NAME).count() == 1
+    assert job.portfolio == Portfolio.objects.get(name=NEW_NAME)
+
+
+@respx.mock
+def test_the_deploy_worker_reports_a_conflict_without_creating_anything(queue, write_settings):
+    """409 : le fonds existe déjà côté API — un `error` qui le dit, pas de portefeuille orphelin."""
+    respx.post(f"{BASE}/api/paper/funds").respond(
+        409, json={"detail": f"paper fund {NEW_NAME!r} already exists"}
+    )
+    job = jobs.enqueue_deploy(name=NEW_NAME, mandate="momentum", universe=["AI.PA"])
+
+    jobs.run_deploy(job.pk)
+
+    job.refresh_from_db()
+    assert job.status == Job.Status.ERROR and job.is_finished
+    assert f"un fonds « {NEW_NAME} » existe déjà côté API" in job.message
+    assert "already exists" in job.result["conflict"]
+    assert not Portfolio.objects.filter(name=NEW_NAME).exists() and job.portfolio is None
+
+
+@respx.mock
+def test_the_deploy_worker_names_an_unknown_mandate(queue, write_settings):
+    """404 : le mandate n'existe plus côté API — le job nomme le mandate, pas un code HTTP."""
+    respx.post(f"{BASE}/api/paper/funds").respond(404, json={"detail": "inconnu: no saved mandate"})
+    job = jobs.enqueue_deploy(name=NEW_NAME, mandate="inconnu", universe=["AI.PA"])
+
+    jobs.run_deploy(job.pk)
+
+    job.refresh_from_db()
+    assert job.status == Job.Status.ERROR
+    assert job.message.startswith("mandate « inconnu » inconnu de l'API")
+
+
+@respx.mock
+def test_the_deploy_worker_repeats_a_validation_refusal(queue, write_settings):
+    """422 : la requête a été refusée par le schéma — le pourquoi de l'API se lit tel quel."""
+    respx.post(f"{BASE}/api/paper/funds").respond(422, json={"detail": "universe is empty"})
+    job = jobs.enqueue_deploy(name=NEW_NAME, mandate="momentum", universe=[])
+
+    jobs.run_deploy(job.pk)
+
+    job.refresh_from_db()
+    assert job.status == Job.Status.ERROR
+    assert job.message == "déploiement refusé par l'API : universe is empty"
+    assert not Portfolio.objects.filter(name=NEW_NAME).exists()
+
+
+def test_the_deploy_worker_refuses_when_writes_are_disabled(queue, api_settings):
+    """Le worker revérifie `HEDGE_FUND_API_WRITE` : écriture coupée entre le clic et le job."""
+    api_settings.HEDGE_FUND_API_WRITE = False
+    job = jobs.enqueue_deploy(name=NEW_NAME, mandate="momentum", universe=["AI.PA"])
+
+    jobs.run_deploy(job.pk)
+
+    job.refresh_from_db()
+    assert (job.status, job.message) == (Job.Status.ERROR, jobs.WRITE_DISABLED)
+    assert not Portfolio.objects.filter(name=NEW_NAME).exists()
+
+
+@respx.mock
+def test_the_sync_worker_refreshes_the_mandates(portfolio, queue, api_settings):
+    """« Synchroniser maintenant » relit aussi la liste des mandates : le formulaire la lit en base."""
+    mock_market(["2026-01-05"])
+
+    job = jobs.enqueue_sync(portfolio)
+    jobs.run_sync(job.pk)
+
+    assert list(Mandate.objects.values_list("name", flat=True)) == ["momentum"]

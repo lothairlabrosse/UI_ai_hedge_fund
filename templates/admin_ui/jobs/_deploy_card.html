@@ -1,0 +1,26 @@
+{# Suivi d'un déploiement (PRD §5.1.3, F5) : le job, puis le lien vers la fiche créée. #}
+{# Re-rendue par `/admin/jobs/<id>/` toutes les 2 s tant que le job n'a pas de verdict : #}
+{# c'est la carte elle-même qui porte la `hx-get`, donc le polling s'arrête seul. #}
+<section id="deploy" class="card" aria-labelledby="titre-deploy"
+         {% if not job.is_finished %}hx-get="{% url 'admin_job_progress' job.pk %}" hx-trigger="every 2s" hx-target="#deploy" hx-swap="outerHTML"{% endif %}>
+  <div class="flex items-start justify-between gap-3">
+    <h2 id="titre-deploy" class="text-sm font-semibold">
+      Déploiement de <span class="font-mono">{{ job.payload.name|default:"—" }}</span>
+    </h2>
+    <span class="badge border-border bg-surface-2 text-muted">mandate {{ job.payload.mandate|default:"—" }}</span>
+  </div>
+  <p class="mt-1 font-mono text-[12px] text-muted">univers : {{ job.payload.universe|join:", "|default:"—" }}</p>
+
+  {% include "admin_ui/jobs/_job.html" with job=job job_stuck=job_stuck %}
+
+  {% if job.status == "ok" and job.portfolio %}
+    <p class="mt-3">
+      <a href="{% url 'admin_portfolio_detail' job.portfolio.name %}" class="btn-primary">Ouvrir la fiche du portefeuille</a>
+    </p>
+  {% elif job.status == "error" %}
+    <p class="mt-3 text-[13px] text-muted">
+      Rien n'a été créé côté UI : corrigez la demande (<a href="{% url 'admin_portfolio_deploy' %}" class="text-accent hover:underline">déployer à nouveau</a>)
+      ou créez le mapping à la main (<a href="{% url 'admin_portfolio_create' %}" class="text-accent hover:underline">nouveau portefeuille</a>).
+    </p>
+  {% endif %}
+</section>

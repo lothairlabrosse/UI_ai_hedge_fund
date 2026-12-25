@@ -18,7 +18,7 @@ from django.core.management import CommandError, call_command
 
 from apps.portfolios import api_client, sync
 from apps.portfolios.api_client import HedgeFundClient
-from apps.portfolios.models import LedgerPoint, Portfolio, SyncRun
+from apps.portfolios.models import LedgerPoint, Mandate, Portfolio, SyncRun
 
 pytestmark = pytest.mark.django_db
 
@@ -359,3 +359,42 @@ def test_a_missing_token_stops_the_command_before_any_call(settings):
         call_command("sync_portfolios", stdout=StringIO())
 
     assert SyncRun.objects.count() == 0
+
+
+# --- Les mandates : le snapshot que lit le formulaire de déploiement ---------
+
+
+@respx.mock
+def test_refresh_mandates_copies_the_list_and_prunes_the_vanished_ones(api):
+    """La liste de l'API remplace celle d'avant : un mandate supprimé côté API disparaît d'ici."""
+    Mandate.objects.create(name="parti", path="/mandates/parti.yaml")
+    Mandate.objects.create(name="momentum", path="/mandates/momentum.yaml", error="ancienne erreur")
+    respx.get(f"{BASE}/api/paper/mandates").respond(
+        200,
+        json={
+            "root": "/mandates",
+            "mandates": [
+                {
+                    "name": "momentum",
+                    "path": "/mandates/momentum.yaml",
+                    "spec": {"name": "momentum"},
+                    "error": None,
+                },
+                {
+                    "name": "casse",
+                    "path": "/mandates/casse.yaml",
+                    "spec": None,
+                    "error": "strategies: required",
+                },
+            ],
+        },
+    )
+
+    valid = sync.refresh_mandates(api=api)
+
+    assert valid == 1  # seul `momentum` se déploie
+    assert list(Mandate.objects.values_list("name", "error")) == [
+        ("casse", "strategies: required"),
+        ("momentum", ""),
+    ]
+    assert Mandate.objects.get(name="momentum").spec == {"name": "momentum"}

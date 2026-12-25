@@ -18,7 +18,7 @@ from django_rq.cron import DjangoCronScheduler
 
 from apps.core.models import AuditLog
 from apps.portfolios import api_client, jobs, scheduler
-from apps.portfolios.models import Job, LedgerPoint, Portfolio, SyncRun
+from apps.portfolios.models import Job, LedgerPoint, Mandate, Portfolio, SyncRun
 
 pytestmark = pytest.mark.django_db
 
@@ -52,7 +52,7 @@ def chain(name: str, sessions: list[str], *, broken_at: str | None = None) -> di
 def mock_fund(
     name: str, sessions: list[str], *, fund_sessions: int | None = None, broken_at: str | None = None
 ) -> None:
-    """Branche les deux routes de l'API d'un fonds sur le même ledger."""
+    """Branche les deux routes de l'API d'un fonds sur le même ledger, mandates compris."""
     respx.get(f"{BASE}/api/paper/funds/{name}").respond(
         200,
         json={
@@ -64,6 +64,14 @@ def mock_fund(
     )
     respx.get(f"{BASE}/api/paper/funds/{name}/ledger").respond(
         200, json=chain(name, sessions, broken_at=broken_at)
+    )
+    mock_mandates()
+
+
+def mock_mandates(*entries: dict) -> None:
+    """`GET /api/paper/mandates` : la liste relue une fois par lot (vide par défaut)."""
+    respx.get(f"{BASE}/api/paper/mandates").respond(
+        200, json={"root": "/mandates", "mandates": list(entries)}
     )
 
 
@@ -217,18 +225,39 @@ def test_the_scheduled_sync_reports_a_missing_token(alpha, settings):
     assert SyncRun.objects.count() == 0
 
 
-def test_the_scheduled_sync_is_harmless_with_nothing_pending(settings, monkeypatch):
-    """Rien à prendre : la tâche rend des zéros et ne construit même pas de client."""
-    settings.HEDGE_FUND_API_URL = BASE
-    settings.HEDGE_FUND_API_TOKEN = TOKEN
-    monkeypatch.setattr(api_client, "HedgeFundClient", lambda *a, **k: pytest.fail("client construit"))
+@respx.mock
+def test_the_scheduled_sync_refreshes_the_mandates_with_nothing_pending(api_settings):
+    """Rien à synchroniser : la tâche relit quand même les mandates — le déploiement les lit en base."""
+    mock_mandates(
+        {"name": "momentum", "path": "/mandates/momentum.yaml", "spec": {"name": "momentum"}, "error": None},
+        {
+            "name": "casse",
+            "path": "/mandates/casse.yaml",
+            "spec": None,
+            "error": "strategies: field required",
+        },
+    )
 
-    assert scheduler.sync_pending_portfolios() == {
-        "portfolios": 0,
-        "points_added": 0,
-        "partial": 0,
-        "errors": 0,
-    }
+    summary = scheduler.sync_pending_portfolios()
+
+    assert summary == {"portfolios": 0, "points_added": 0, "partial": 0, "errors": 0}
+    assert list(Mandate.objects.values_list("name", "error")) == [
+        ("casse", "strategies: field required"),
+        ("momentum", ""),
+    ]
+    assert not (SyncRun.objects.exists() or Job.objects.exists() or AuditLog.objects.exists())
+
+
+@respx.mock
+def test_the_scheduled_sync_carries_on_when_the_mandates_are_unreadable(alpha, api_settings):
+    """Mandates en 503 : le lot synchronise quand même — la liste en base reste celle d'avant."""
+    respx.get(f"{BASE}/api/paper/mandates").respond(503)  # avant `mock_fund` : la première route gagne
+    mock_fund("alpha", ["2026-01-05"])
+
+    summary = scheduler.sync_pending_portfolios()
+
+    assert summary == {"portfolios": 1, "points_added": 1, "partial": 0, "errors": 0}
+    assert alpha.points.count() == 1 and not Mandate.objects.exists()
 
 
 @respx.mock

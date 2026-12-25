@@ -20,6 +20,10 @@ Trois issues, toutes tracées :
 Une sync n'écrit pas dans le journal d'audit : planifiée, c'est une action système dont
 `SyncRun` est la trace ; déclenchée par un admin (bouton « Synchroniser maintenant »),
 c'est le `Job` qui porte l'entrée `AuditLog` et le demandeur.
+
+`refresh_mandates` est le pendant pour la liste des mandates (`GET /api/paper/mandates`) :
+une table `Mandate` recopiée à chaque lot de synchro planifiée et à chaque sync admin — le
+formulaire de déploiement (`/admin/portefeuilles/deployer/`) la lit sans appeler l'API.
 """
 
 from __future__ import annotations
@@ -32,7 +36,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.portfolios import api_client
-from apps.portfolios.models import LedgerPoint, Portfolio, SyncRun
+from apps.portfolios.models import LedgerPoint, Mandate, Portfolio, SyncRun
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +62,35 @@ def store_fund_state(portfolio: Portfolio, fund: api_client.FundSummary) -> Port
     portfolio.api_running = fund.running
     portfolio.save(update_fields=["api_halted", "api_running", "updated_at"])
     return portfolio
+
+
+def refresh_mandates(*, api: api_client.HedgeFundClient) -> int:
+    """Recopie en base la liste des mandates de l'API (`GET /api/paper/mandates`).
+
+    Le formulaire de déploiement lit cette table : aucune vue n'appelle l'API. Un mandate
+    disparu côté API disparaît d'ici (`delete`), un mandate illisible reste listé avec sa
+    raison (`error`) — l'admin voit ce qui ne se déploie pas. Rend le nombre de mandates
+    déployables ; lève `ApiError` si l'API ne répond pas (l'appelant décide : un lot de
+    synchro continue sans mandates, le job de sync le note et continue).
+    """
+    entries = api.list_mandates()
+    now = timezone.now()
+    names: list[str] = []
+    for entry in entries:
+        Mandate.objects.update_or_create(
+            name=entry.name,
+            defaults={
+                "path": entry.path[:255],
+                "spec": entry.spec,
+                "error": (entry.error or "")[:255],
+                "synced_at": now,
+            },
+        )
+        names.append(entry.name)
+    Mandate.objects.exclude(name__in=names).delete()
+    valid = sum(1 for entry in entries if not entry.error)
+    logger.info("Mandates : %s enregistré(s), dont %s déployable(s)", len(entries), valid)
+    return valid
 
 
 def chain_break(rows: Sequence[LedgerPoint]) -> str | None:

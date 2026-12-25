@@ -11,7 +11,7 @@ from django.db.models import ProtectedError
 from freezegun import freeze_time
 
 from apps.core.currencies import CURRENCY_CHOICES, DEFAULT_CURRENCY
-from apps.portfolios.models import Job, LedgerPoint, Portfolio, SyncRun
+from apps.portfolios.models import Job, LedgerPoint, Mandate, Portfolio, SyncRun
 
 pytestmark = pytest.mark.django_db
 
@@ -237,3 +237,32 @@ def test_jobs_are_listed_newest_first(portfolio):
         new = Job.objects.create(kind=Job.Kind.SYNC, portfolio=portfolio)
 
     assert list(Job.objects.all()) == [new, old]
+
+
+# --- Mandate ----------------------------------------------------------------
+
+
+def test_a_mandate_is_valid_until_the_api_says_it_cannot_load():
+    """`error` vide = déployable ; le moindre refus de l'API le sort du select du formulaire."""
+    good = Mandate.objects.create(name="momentum", path="/mandates/momentum.yaml", spec={"name": "momentum"})
+    broken = Mandate.objects.create(name="casse", spec=None, error="strategies: field required")
+
+    assert good.is_valid is True and broken.is_valid is False
+    assert str(good) == "momentum"
+
+
+def test_the_mandate_preview_is_the_indented_definition():
+    """L'aperçu repliable du formulaire : le JSON indenté, lisible tel quel (sans accents échappés)."""
+    mandate = Mandate.objects.create(name="momentum", spec={"name": "momentum", "title": "Élan"})
+
+    assert mandate.spec_preview == '{\n  "name": "momentum",\n  "title": "Élan"\n}'
+    assert Mandate.objects.create(name="vide").spec_preview == ""
+
+
+def test_mandates_are_listed_by_name_and_one_name_is_one_row():
+    Mandate.objects.create(name="value")
+    Mandate.objects.create(name="momentum")
+
+    assert list(Mandate.objects.values_list("name", flat=True)) == ["momentum", "value"]
+    with pytest.raises(IntegrityError):
+        Mandate.objects.create(name="momentum")

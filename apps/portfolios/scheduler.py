@@ -11,7 +11,8 @@ Ce que la tâche de sync laisse derrière elle : des `SyncRun` (un par portefeui
 pas d'entrée d'audit : c'est une action système, le `SyncRun` en est la trace (à la
 différence du bouton « Synchroniser maintenant », §5.1.3). `verify_chain=False` : la
 chaîne d'empreintes se vérifie à part, quotidiennement (§9.7) ; inutile d'en payer le
-coût toutes les 15 minutes.
+coût toutes les 15 minutes. Elle relit aussi la liste des mandates, une fois par lot
+(`sync.refresh_mandates`) : le formulaire de déploiement la lit en base, jamais l'API.
 
 La vérification quotidienne (`verify_all_ledgers`, cron `0 6 * * *`) n'écrit rien non
 plus : elle **empile** un `Job` `verify` par portefeuille actif (`requested_by=None`,
@@ -47,9 +48,6 @@ def sync_pending_portfolios() -> dict:
     """
     portfolios = sync.pending_portfolios()
     summary = {"portfolios": len(portfolios), "points_added": 0, "partial": 0, "errors": 0}
-    if not portfolios:
-        logger.info("Sync planifiée : aucun portefeuille actif en auto_sync")
-        return summary
 
     try:
         client = api_client.HedgeFundClient()
@@ -60,6 +58,9 @@ def sync_pending_portfolios() -> dict:
         return summary
 
     with client as api:
+        _refresh_mandates(api)
+        if not portfolios:
+            logger.info("Sync planifiée : aucun portefeuille actif en auto_sync")
         for portfolio in portfolios:
             _sync_one(portfolio, api=api, summary=summary)
     logger.info(
@@ -99,6 +100,19 @@ def verify_all_ledgers() -> dict:
         summary["errors"],
     )
     return summary
+
+
+def _refresh_mandates(api: api_client.HedgeFundClient) -> None:
+    """Relit la liste des mandates, une fois par lot — au mieux : le lot continue sans.
+
+    Le formulaire de déploiement lit la table `Mandate` ; un lot sans portefeuille à
+    synchroniser la rafraîchit quand même (c'est avant le premier déploiement qu'elle
+    compte le plus).
+    """
+    try:
+        sync.refresh_mandates(api=api)
+    except api_client.ApiError as exc:
+        logger.warning("Sync planifiée : mandates non rafraîchis : %s", exc)
 
 
 def _sync_one(portfolio: Portfolio, *, api: api_client.HedgeFundClient, summary: dict) -> None:

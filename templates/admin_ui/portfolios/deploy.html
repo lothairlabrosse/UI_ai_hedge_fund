@@ -1,0 +1,97 @@
+{% extends "admin_ui/base.html" %}
+
+{% block title %}Déployer un fonds · {{ BRAND_NAME }}{% endblock %}
+{% block breadcrumb_current %}
+  <a href="{% url 'admin_portfolio_list' %}" class="hover:text-text">Portefeuilles</a>
+  <span class="text-muted" aria-hidden="true">/</span>
+  Déployer
+{% endblock %}
+{% block page_title %}{{ page_title }}{% endblock %}
+{% block page_subtitle %}{{ page_subtitle }}{% endblock %}
+
+{% block admin_content %}
+  <div class="max-w-2xl space-y-4">
+    {% if not writes_enabled %}
+      <p class="card text-[13px] text-warn" role="status">
+        Écriture désactivée côté UI (<code class="font-mono">HEDGE_FUND_API_WRITE=0</code>) : aucun déploiement
+        ne partira. Le formulaire reste lisible pour préparer la demande.
+      </p>
+    {% elif active_deploy %}
+      <p class="card text-[13px]" role="status">
+        Un déploiement est déjà en file (<span class="font-mono">{{ active_deploy.payload.name }}</span>) :
+        <a href="{% url 'admin_portfolio_deploy_status' active_deploy.pk %}" class="text-accent hover:underline">suivre le job</a>
+        — un seul déploiement à la fois.
+      </p>
+    {% endif %}
+
+    {% if not mandates %}
+      <p class="card text-[13px] text-muted" role="status">
+        Aucun mandate déployable en base : la synchro planifiée (toutes les 15 min) ou « Synchroniser
+        maintenant » sur un portefeuille relit <code class="font-mono">GET /api/paper/mandates</code>.
+        Aucune vue n'appelle l'API : la liste se lit ici, en base.
+      </p>
+    {% else %}
+      <form method="post" class="card space-y-4" novalidate>
+        {% csrf_token %}
+
+        {% if form.non_field_errors %}
+          <p class="rounded-input border border-down/40 bg-down/10 px-3 py-2 text-[13px] text-down" role="alert">
+            {% for error in form.non_field_errors %}{{ error }}{% endfor %}
+          </p>
+        {% endif %}
+
+        {% for field in form %}
+          {% include "components/form_field.html" %}
+        {% endfor %}
+
+        <div class="flex items-center gap-2 pt-2">
+          <button type="submit" class="btn-primary"
+                  {% if not writes_enabled or active_deploy %}disabled title="{% if not writes_enabled %}écriture désactivée (HEDGE_FUND_API_WRITE=0){% else %}un déploiement est déjà en file{% endif %}"{% endif %}>Déployer le fonds</button>
+          <a href="{% url 'admin_portfolio_list' %}" class="btn-ghost">Annuler</a>
+        </div>
+        <p class="text-[12px] text-muted">
+          Le fonds est créé côté API par le worker (file longue) ; le portefeuille n'est mappé
+          qu'au succès. Un refus de l'API (mandate inconnu, fonds déjà déployé, nom ou univers
+          refusé) s'affiche tel quel sur la page de suivi.
+        </p>
+      </form>
+    {% endif %}
+
+    {% if mandates %}
+      <section class="card" aria-labelledby="titre-mandates">
+        <div class="flex items-start justify-between gap-3">
+          <h2 id="titre-mandates" class="text-sm font-semibold">Mandates disponibles</h2>
+          {% if mandates_synced_at %}
+            <span class="font-mono text-[11px] text-muted">relus le {{ mandates_synced_at|date:"d/m/Y H:i" }}</span>
+          {% endif %}
+        </div>
+        <ul class="mt-3 space-y-2 text-[13px]">
+          {% for mandate in mandates %}
+            <li>
+              <details>
+                <summary class="cursor-pointer font-mono text-[12px] text-text">{{ mandate.name }}</summary>
+                {% if mandate.spec_preview %}
+                  <pre class="mt-2 max-h-72 overflow-auto rounded-input border border-border bg-surface-2 p-3 font-mono text-[11px] text-muted">{{ mandate.spec_preview }}</pre>
+                {% else %}
+                  <p class="mt-2 text-[12px] text-muted">Définition non fournie par l'API.</p>
+                {% endif %}
+              </details>
+            </li>
+          {% endfor %}
+        </ul>
+      </section>
+    {% endif %}
+
+    {% if broken_mandates %}
+      <section class="card" aria-labelledby="titre-mandates-casses">
+        <h2 id="titre-mandates-casses" class="text-sm font-semibold">Mandates illisibles côté API</h2>
+        <ul class="mt-2 space-y-1 text-[13px]">
+          {% for mandate in broken_mandates %}
+            <li><span class="font-mono text-[12px]">{{ mandate.name }}</span> — <span class="text-down">{{ mandate.error }}</span></li>
+          {% endfor %}
+        </ul>
+        <p class="mt-2 text-[12px] text-muted">Ceux-là ne se déploient pas : l'API refuse de les charger.</p>
+      </section>
+    {% endif %}
+  </div>
+{% endblock %}

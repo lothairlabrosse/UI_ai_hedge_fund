@@ -1,9 +1,9 @@
 """Jobs admin mis en file par django-rq (PRD §5.1.3, §6.6).
 
 Une vue n'appelle **jamais** l'API : elle crée un `Job` et l'empile (`enqueue_sync`,
-`enqueue_tick`, `enqueue_halt`, `enqueue_resume`, `enqueue_verify`). Le worker
-(`manage.py rqworker default long`) exécute le `run_*` correspondant et reporte l'issue
-dans le `Job` (`ok` / `error`) — en plus du `SyncRun` pour une synchronisation.
+`enqueue_tick`, `enqueue_halt`, `enqueue_resume`, `enqueue_deploy`, `enqueue_verify`). Le
+worker (`manage.py rqworker default long`) exécute le `run_*` correspondant et reporte
+l'issue dans le `Job` (`ok` / `error`) — en plus du `SyncRun` pour une synchronisation.
 
 | action | file | délai | worker |
 |--------|------|-------|--------|
@@ -11,13 +11,20 @@ dans le `Job` (`ok` / `error`) — en plus du `SyncRun` pour une synchronisation
 | tick | `long` | `HEDGE_FUND_API_JOB_TIMEOUT` (900 s) | `run_tick` : `api.tick`, puis la sync de la séance |
 | halt | `default` | 60 s | `run_halt` : `api.halt_fund(name, reason)` |
 | resume | `default` | 60 s | `run_resume` : `api.resume_fund(name)` |
+| deploy | `long` | `HEDGE_FUND_API_JOB_TIMEOUT` (900 s) | `run_deploy` : `api.deploy_fund`, puis le mapping |
 | verify | `default` | 120 s | `run_verify` : la chaîne des `LedgerPoint`, sans API |
 
-Les trois écritures (`tick`, `halt`, `resume`) ne partent que si `HEDGE_FUND_API_WRITE`
-est vrai : l'API n'expose ses routes `POST` qu'en mode `--write`, et le job le dit plutôt
-que d'aller chercher un 404. Après une écriture réussie, l'état du fonds est recopié sur
-le portefeuille (`sync.store_fund_state`) : le badge `HALTED` de la fiche ne vient pas
-d'un appel API à l'affichage.
+Les quatre écritures (`tick`, `halt`, `resume`, `deploy`) ne partent que si
+`HEDGE_FUND_API_WRITE` est vrai : l'API n'expose ses routes `POST` qu'en mode `--write`, et
+le job le dit plutôt que d'aller chercher un 404. Après une écriture réussie, l'état du
+fonds est recopié sur le portefeuille (`sync.store_fund_state`) : le badge `HALTED` de la
+fiche ne vient pas d'un appel API à l'affichage.
+
+Le `deploy` est le seul job sans portefeuille au départ : il en **crée** un (le mapping
+d'un fonds qui n'existait pas encore côté API), d'où `Job.portfolio` nullable et
+`enqueue_deploy(name=…, mandate=…, universe=…)` sans `Portfolio`. Un seul déploiement à la
+fois (`active_deploy`) ; les quatre autres écritures restent une par portefeuille
+(`active_write`).
 
 La synchronisation **planifiée** (sans admin, donc sans `Job`) est dans `scheduler.py` :
 même `sync_portfolio`, autre déclencheur, autre trace (`SyncRun` seul). En revanche la
@@ -80,6 +87,15 @@ def active_write(portfolio: Portfolio) -> Job | None:
     désordre : on n'en met qu'une à la fois, l'admin voit laquelle et attend son verdict.
     """
     return _active(portfolio, WRITE_KINDS)
+
+
+def active_deploy() -> Job | None:
+    """Le déploiement encore en file ou en cours — un seul à la fois, tous fonds confondus.
+
+    Un déploiement n'a pas de portefeuille avant son verdict : il ne peut pas passer par
+    `active_write`, qui se lit par portefeuille.
+    """
+    return Job.objects.filter(kind=Job.Kind.DEPLOY, status__in=ACTIVE).first()
 
 
 def _active(portfolio: Portfolio, kinds: Sequence[str]) -> Job | None:
@@ -148,6 +164,24 @@ def enqueue_resume(portfolio: Portfolio, *, requested_by=None) -> Job:
     )
 
 
+def enqueue_deploy(*, name: str, mandate: str, universe: Sequence[str], requested_by=None) -> Job:
+    """Demande le déploiement d'un mandate : file `long`, sans portefeuille (il va naître).
+
+    Le nom, le mandate et l'univers voyagent dans `payload` : le worker les rejoue tels
+    quels. Le portefeuille n'est mappé qu'au verdict (`_deploy`), une fois le fonds créé
+    côté API — un déploiement refusé ne laisse pas de `Portfolio` orphelin.
+    """
+    return _enqueue(
+        Job.Kind.DEPLOY,
+        None,
+        run_deploy,
+        queue=LONG_QUEUE,
+        timeout=settings.HEDGE_FUND_API_JOB_TIMEOUT,
+        requested_by=requested_by,
+        payload={"name": name, "mandate": mandate, "universe": list(universe)},
+    )
+
+
 def enqueue_verify(portfolio: Portfolio, *, requested_by=None) -> Job:
     """Demande la vérification de la chaîne : locale, sans API, courte.
 
@@ -189,12 +223,32 @@ def run_verify(job_id: int) -> dict:
     return _execute(job_id, _verify, api_needed=False)
 
 
+def run_deploy(job_id: int) -> dict:
+    """Point d'entrée du worker : le mandate déployé côté API, puis mappé en portefeuille."""
+    return _execute(job_id, _deploy)
+
+
 # --- Les actions, une par job : le client API est déjà ouvert ------------------
 
 
 def _sync(job: Job, api: api_client.HedgeFundClient) -> Job:
-    """La sync admin : la même que la planifiée, chaîne vérifiée en plus."""
-    return _report(job, sync.sync_portfolio(job.portfolio, api=api, verify_chain=True))
+    """La sync admin : la même que la planifiée, chaîne vérifiée en plus.
+
+    La liste des mandates est relue au passage (au mieux) : c'est elle que lit le
+    formulaire de déploiement, et « Synchroniser maintenant » est le bouton qu'on clique
+    quand la liste de l'API a bougé.
+    """
+    run = sync.sync_portfolio(job.portfolio, api=api, verify_chain=True)
+    _refresh_mandates(api)
+    return _report(job, run)
+
+
+def _refresh_mandates(api: api_client.HedgeFundClient) -> None:
+    """Relit la liste des mandates — au mieux : un échec ne change aucun verdict de job."""
+    try:
+        sync.refresh_mandates(api=api)
+    except api_client.ApiError as exc:
+        logger.warning("mandates non rafraîchis : %s", exc)
 
 
 def _tick(job: Job, api: api_client.HedgeFundClient) -> Job:
@@ -284,6 +338,64 @@ def _resume(job: Job, api: api_client.HedgeFundClient) -> Job:
     )
 
 
+def _deploy(job: Job, api: api_client.HedgeFundClient) -> Job:
+    """Déploie le mandate côté API, puis mappe le fonds créé en `Portfolio`.
+
+    Le portefeuille n'existe qu'au succès : l'API refuse (404 mandate inconnu, 409 fonds
+    déjà déployé, 422 nom ou univers refusé) et le job le dit, sans rien laisser en base.
+    Le succès crée le mapping (ou le réutilise s'il existait déjà), recopie l'état du fonds
+    (`store_fund_state`) et rattache le `Job` au portefeuille : la page de suivi propose
+    alors la fiche. Les refus `409`/`422` sont des `error`, pas des `ok` neutres — un
+    déploiement qui n'a rien créé n'est pas un « rien à faire ».
+    """
+    if not write_enabled():
+        return _close(job, Job.Status.ERROR, message=WRITE_DISABLED)
+    payload = job.payload or {}
+    name = str(payload.get("name", "")).strip()
+    mandate = str(payload.get("mandate", "")).strip()
+    universe = [str(ticker) for ticker in payload.get("universe", [])]
+    try:
+        fund = api.deploy_fund(name, mandate, universe)
+    except api_client.ApiNotFound as exc:
+        return _close(
+            job,
+            Job.Status.ERROR,
+            message=f"mandate « {mandate} » inconnu de l'API : {exc}",
+            result={"name": name, "mandate": mandate},
+        )
+    except api_client.ApiConflict as exc:
+        return _close(
+            job,
+            Job.Status.ERROR,
+            message=f"un fonds « {name} » existe déjà côté API : {exc}",
+            result={"name": name, "mandate": mandate, "conflict": str(exc)},
+        )
+    except api_client.ApiValidation as exc:
+        return _close(
+            job,
+            Job.Status.ERROR,
+            message=f"déploiement refusé par l'API : {exc}",
+            result={"name": name, "mandate": mandate, "invalid": str(exc)},
+        )
+    portfolio, created = Portfolio.objects.get_or_create(name=name)
+    sync.store_fund_state(portfolio, fund)
+    job.portfolio = portfolio
+    job.save(update_fields=["portfolio"])
+    deployed_mandate = fund.mandate or mandate
+    return _close(
+        job,
+        Job.Status.OK,
+        message=f"Fonds « {name} » déployé (mandate {deployed_mandate}) : portefeuille mappé.",
+        result={
+            "name": name,
+            "mandate": deployed_mandate,
+            "universe": list(fund.universe) or universe,
+            "portfolio": portfolio.pk,
+            "created": created,
+        },
+    )
+
+
 def _verify(job: Job, _api: None) -> Job:
     """Relit toute la chaîne en base, du plus ancien point au dernier.
 
@@ -316,7 +428,7 @@ def _verify(job: Job, _api: None) -> Job:
 
 def _enqueue(
     kind: str,
-    portfolio: Portfolio,
+    portfolio: Portfolio | None,
     func: Callable[[int], dict],
     *,
     queue: str,
@@ -324,15 +436,21 @@ def _enqueue(
     requested_by=None,
     payload: dict | None = None,
 ) -> Job:
-    """Crée le `Job` et le confie à sa file ; ne lève pas : l'échec est écrit dans le job."""
-    job = Job.objects.create(kind=kind, portfolio=portfolio, requested_by=requested_by, payload=payload or {})
+    """Crée le `Job` et le confie à sa file ; ne lève pas : l'échec est écrit dans le job.
+
+    `portfolio=None` pour un déploiement : le fonds n'existe pas encore côté API, le worker
+    créera le portefeuille au verdict.
+    """
+    payload = payload or {}
+    job = Job.objects.create(kind=kind, portfolio=portfolio, requested_by=requested_by, payload=payload)
     try:
         rq_job = get_queue(queue).enqueue(func, job.pk, job_timeout=timeout)
     except Exception as exc:  # noqa: BLE001 - Redis muet : job en erreur, jamais une 500
         logger.exception("job #%s : mise en file impossible", job.pk)
         return _close(job, Job.Status.ERROR, message=f"file de jobs injoignable : {exc}")
     label = Job.Kind(kind).label.lower()
-    logger.info("job #%s : %s de %s mise en file %s", job.pk, label, portfolio.name, queue)
+    target = portfolio.name if portfolio is not None else str(payload.get("name", "—"))
+    logger.info("job #%s : %s de %s mise en file %s", job.pk, label, target, queue)
     job.rq_job_id = rq_job.id
     job.save(update_fields=["rq_job_id"])
     return job
@@ -347,14 +465,16 @@ def _execute(
     """Le chemin commun des workers : charger, marquer `running`, agir, clôturer, rendre.
 
     Job disparu (supprimé, jamais existé) : rien à faire, `{}`. Portefeuille effacé
-    entre-temps : `error` immédiate — inutile d'ouvrir un client. `api_needed=False` pour
-    la vérification, qui ne parle qu'à la base : sans token elle doit passer quand même.
+    entre-temps : `error` immédiate — inutile d'ouvrir un client (un `deploy` n'a pas de
+    portefeuille au départ : c'est lui qui le crée, ce n'est pas une erreur).
+    `api_needed=False` pour la vérification, qui ne parle qu'à la base : sans token elle
+    doit passer quand même.
     """
     job = Job.objects.select_related("portfolio").filter(pk=job_id).first()
     if job is None:
         logger.warning("job #%s : supprimé avant exécution", job_id)
         return {}
-    if job.portfolio is None:
+    if job.portfolio is None and job.kind != Job.Kind.DEPLOY:
         return _close(job, Job.Status.ERROR, message="portefeuille supprimé : rien à faire").result
     job.status = Job.Status.RUNNING
     job.started_at = timezone.now()

@@ -1,18 +1,21 @@
-"""Formulaires du back-office : clients (invitation, édition, affectation), portefeuilles, halte.
+"""Formulaires du back-office : clients (invitation, édition, affectation), portefeuilles, halte, déploiement.
 
 Les règles du PRD y sont tenues côté formulaire, pas en erreur 500 : un e-mail déjà pris est
 refusé à l'invitation, un client qui a déjà un portefeuille ne peut en recevoir un second
 sans cocher « remplacer » (§5.1.1, §8.2), une halte sans raison de trois caractères est
-refusée avant d'atteindre la file de jobs (§5.1.3).
+refusée avant d'atteindre la file de jobs (§5.1.3), un déploiement sans nom valide, sans
+mandate déployable ou sans ticker n'atteint jamais l'API (§5.1.3, F5).
 """
 
 from __future__ import annotations
+
+import re
 
 from django import forms
 from django.db.models import Q
 
 from apps.accounts.models import ClientProfile, User
-from apps.portfolios.models import Portfolio
+from apps.portfolios.models import Mandate, Portfolio
 
 TEXT = {"class": "input"}
 AREA = {"class": "input", "rows": 3}
@@ -190,3 +193,83 @@ class HaltForm(forms.Form):
     def clean_reason(self) -> str:
         """Une raison sur une ligne, espaces resserrés : elle se lit dans l'audit et l'API."""
         return " ".join(self.cleaned_data["reason"].split())
+
+
+class DeployForm(forms.Form):
+    """Déployer un mandate à un univers (PRD §5.1.3, F5) : nom, mandate, univers de tickers.
+
+    Le nom reste dans ce que l'API et les routes admin acceptent (`validate_fund_name` :
+    lettres, chiffres, `.`, `_`, `-` — sans le `.`, que `<slug:slug>` ne capte pas) et ne
+    doit pas déjà être mappé. L'univers est une liste de tickers séparés par des virgules,
+    mise en majuscules et dédoublonnée comme l'API le fait (`normalize_universe`). Le
+    mandate vient de la table `Mandate` (snapshot de la synchro), pas d'un appel API.
+    """
+
+    NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+    TICKER_PATTERN = re.compile(r"[A-Z0-9][A-Z0-9.\-]*")
+    MAX_UNIVERSE = 50
+
+    name = forms.CharField(
+        label="Nom du fonds",
+        max_length=100,
+        widget=forms.TextInput(
+            attrs={**TEXT, "placeholder": "momentum-cac40", "autocomplete": "off", "spellcheck": "false"}
+        ),
+        help_text="Le nom du dossier côté API : lettres, chiffres, « - » et « _ ».",
+        error_messages={"required": "Le nom du fonds est obligatoire."},
+    )
+    mandate = forms.ChoiceField(
+        label="Mandate",
+        widget=forms.Select(attrs={"class": "input"}),
+        help_text="Un mandate enregistré côté API — la définition que le fonds déploie.",
+        error_messages={
+            "required": "Choisissez le mandate à déployer.",
+            "invalid_choice": "Ce mandate n'est pas déployable.",
+        },
+    )
+    universe = forms.CharField(
+        label="Univers",
+        widget=forms.TextInput(
+            attrs={**TEXT, "placeholder": "AI.PA, MC.PA, SAN.PA", "autocapitalize": "characters"}
+        ),
+        help_text="Les tickers du fonds, séparés par des virgules — mis en majuscules et dédoublonnés.",
+        error_messages={"required": "L'univers est obligatoire : au moins un ticker."},
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["mandate"].choices = [("", "— choisir un mandate —")] + [
+            (mandate.name, mandate.name) for mandate in Mandate.objects.filter(error="").order_by("name")
+        ]
+
+    def clean_name(self) -> str:
+        """Un nom de dossier : ce que l'API accepte, et qui n'est pas déjà mappé ici."""
+        name = self.cleaned_data["name"].strip()
+        if not self.NAME_PATTERN.fullmatch(name):
+            raise forms.ValidationError(
+                "Nom refusé : lettres, chiffres, « - » et « _ », commençant par une lettre ou un chiffre."
+            )
+        if Portfolio.objects.filter(name=name).exists():
+            raise forms.ValidationError(
+                "Un portefeuille de ce nom est déjà mappé — déployer, c'est créer un nouveau nom."
+            )
+        return name
+
+    def clean_universe(self) -> list[str]:
+        """Les tickers, dans l'ordre reçu, en majuscules, sans doublon — comme l'API les normalise."""
+        tickers: list[str] = []
+        for chunk in re.split(r"[,\s]+", self.cleaned_data["universe"]):
+            ticker = chunk.strip().upper()
+            if not ticker:
+                continue
+            if not self.TICKER_PATTERN.fullmatch(ticker):
+                raise forms.ValidationError(
+                    f"Ticker refusé : « {chunk} » — lettres, chiffres, « . » et « - »."
+                )
+            if ticker not in tickers:
+                tickers.append(ticker)
+        if not tickers:
+            raise forms.ValidationError("Au moins un ticker : le fonds a besoin d'un univers.")
+        if len(tickers) > self.MAX_UNIVERSE:
+            raise forms.ValidationError(f"{self.MAX_UNIVERSE} tickers au plus.")
+        return tickers

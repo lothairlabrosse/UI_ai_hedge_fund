@@ -6,7 +6,9 @@ journalisée dans `AuditLog` (acteur, cible, IP) avant la redirection — jamais
 Les actions sur un fonds suivent toutes le même chemin (PRD §5.1.3) : « Synchroniser
 maintenant », « Tick », « Halte », « Reprise » et « Vérifier le ledger » empilent un `Job`
 et la vue de suivi `/admin/jobs/<id>/` re-rend la carte concernée tant que le job tourne
-(PRD §6.6). Aucune vue n'appelle l'API : le worker est le seul à détenir le token.
+(PRD §6.6). « Déployer un fonds » (§5.1.3, F5) est la seule à partir d'un formulaire : le
+GET lit la liste des mandates en base, le POST empile un `Job` sans portefeuille.
+Aucune vue n'appelle l'API : le worker est le seul à détenir le token.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ from apps.admin_ui.forms import (
     AssignPortfolioForm,
     ClientEditForm,
     ClientInviteForm,
+    DeployForm,
     HaltForm,
     PortfolioForm,
 )
@@ -38,7 +41,7 @@ from apps.admin_ui.mixins import AdminRequiredMixin
 from apps.core import audit
 from apps.core.models import AuditLog
 from apps.portfolios import jobs
-from apps.portfolios.models import Job, Portfolio
+from apps.portfolios.models import Job, Mandate, Portfolio
 
 logger = logging.getLogger(__name__)
 
@@ -458,6 +461,110 @@ class PortfolioCreateView(AdminRequiredMixin, CreateView):
         return reverse("admin_portfolio_detail", kwargs={"slug": self.object.name})
 
 
+class PortfolioDeployView(AdminRequiredMixin, View):
+    """« Déployer un fonds » (PRD §5.1.3, F5) : un formulaire, puis un `Job` sur la file `long`.
+
+    Seule action admin qui parte d'un formulaire (nom, mandate, univers) : le GET lit la
+    liste des mandates **en base** (le snapshot de la synchro, jamais l'API), le POST empile
+    un `Job(kind=deploy)` sans portefeuille — le worker crée le fonds côté API puis le mappe.
+    Un seul déploiement à la fois : tant qu'un job attend son verdict, le formulaire renvoie
+    vers son suivi plutôt que d'empiler un second fonds.
+    """
+
+    template_name = "admin_ui/portfolios/deploy.html"
+
+    def get(self, request: HttpRequest, *args, **kwargs) -> HttpResponse:
+        return render(request, self.template_name, self.context(DeployForm()))
+
+    def post(self, request: HttpRequest, *args, **kwargs) -> HttpResponse:
+        if not jobs.write_enabled():
+            messages.error(
+                request,
+                "Écriture désactivée : l'API n'expose pas ses routes d'écriture "
+                "(HEDGE_FUND_API_WRITE=0) — rien n'a été mis en file.",
+            )
+            return redirect("admin_portfolio_deploy")
+        active = jobs.active_deploy()
+        if active is not None:
+            messages.info(
+                request,
+                "Un déploiement est déjà en file : attendez son verdict avant d'en lancer un autre.",
+            )
+            return redirect("admin_portfolio_deploy_status", pk=active.pk)
+        form = DeployForm(request.POST)
+        if not form.is_valid():
+            return render(request, self.template_name, self.context(form))
+        data = form.cleaned_data
+        job = jobs.enqueue_deploy(
+            name=data["name"],
+            mandate=data["mandate"],
+            universe=data["universe"],
+            requested_by=request.user,
+        )
+        audit.record(
+            "job.deploy.requested",
+            actor=request.user,
+            target=job,
+            request=request,
+            detail={
+                "name": data["name"],
+                "mandate": data["mandate"],
+                "universe": data["universe"],
+                "status": job.status,
+            },
+        )
+        if job.status == Job.Status.ERROR:
+            messages.error(request, f"Déploiement non lancé : {job.message}")
+            return redirect("admin_portfolio_deploy")
+        messages.success(
+            request,
+            f"Déploiement de « {data['name']} » mis en file (file longue) — le verdict s'affiche ici.",
+        )
+        return redirect("admin_portfolio_deploy_status", pk=job.pk)
+
+    def context(self, form: DeployForm) -> dict:
+        mandates = list(Mandate.objects.order_by("name"))
+        return {
+            "active_section": "portfolios",
+            "page_title": "Déployer un fonds",
+            "page_subtitle": (
+                "Un mandate enregistré côté API, un univers de tickers, un nom : le fonds naît côté "
+                "API puis se mappe ici en portefeuille."
+            ),
+            "form": form,
+            "mandates": [mandate for mandate in mandates if mandate.is_valid],
+            "broken_mandates": [mandate for mandate in mandates if not mandate.is_valid],
+            "mandates_synced_at": max((mandate.synced_at for mandate in mandates), default=None),
+            "writes_enabled": jobs.write_enabled(),
+            "active_deploy": jobs.active_deploy(),
+        }
+
+
+class DeployStatusView(AdminRequiredMixin, View):
+    """Suivi d'un déploiement : la carte du job, en polling, puis le lien vers la fiche créée."""
+
+    template_name = "admin_ui/portfolios/deploy_status.html"
+
+    def get(self, request: HttpRequest, *args, **kwargs) -> HttpResponse:
+        job = get_object_or_404(
+            Job.objects.select_related("portfolio", "requested_by"),
+            pk=self.kwargs["pk"],
+            kind=Job.Kind.DEPLOY,
+        )
+        name = job.payload.get("name", "—") if isinstance(job.payload, dict) else "—"
+        return render(
+            request,
+            self.template_name,
+            {
+                "active_section": "portfolios",
+                "page_title": f"Déploiement · {name}",
+                "page_subtitle": "Le worker déploie le mandate côté API, puis mappe le fonds.",
+                "job": job,
+                "job_stuck": jobs.looks_stuck(job),
+            },
+        )
+
+
 class PortfolioDetailView(AdminRequiredMixin, View):
     """Fiche d'un portefeuille : le formulaire de mapping (GET l'affiche, POST l'enregistre)."""
 
@@ -716,17 +823,22 @@ class JobProgressView(AdminRequiredMixin, View):
 
     La `hx-get` toutes les 2 s est portée par la carte elle-même ; quand le job a fini, le
     fragment n'a plus d'attribut HTMX et le polling s'arrête de lui-même. Une synchro
-    re-rend la carte « Synchro », toute autre action la carte « Actions ».
+    re-rend la carte « Synchro », un déploiement sa propre carte (le job, puis le lien vers
+    la fiche), toute autre action la carte « Actions ».
     """
 
     sync_template = "admin_ui/jobs/_sync_card.html"
     action_template = "admin_ui/jobs/_action_card.html"
+    deploy_template = "admin_ui/jobs/_deploy_card.html"
     job_template = "admin_ui/jobs/_job.html"
 
     def get(self, request: HttpRequest, *args, **kwargs) -> HttpResponse:
         job = get_object_or_404(Job.objects.select_related("portfolio", "requested_by"), pk=self.kwargs["pk"])
+        context = {"job": job, "job_stuck": jobs.looks_stuck(job)}
+        if job.kind == Job.Kind.DEPLOY:
+            return render(request, self.deploy_template, context)
         if job.portfolio is None:
-            return render(request, self.job_template, {"job": job, "job_stuck": jobs.looks_stuck(job)})
+            return render(request, self.job_template, context)
         if job.kind == Job.Kind.SYNC:
             return render(request, self.sync_template, _sync_card_context(job.portfolio, job))
         return render(request, self.action_template, _action_card_context(job.portfolio, job))

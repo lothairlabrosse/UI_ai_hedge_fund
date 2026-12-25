@@ -44,6 +44,13 @@ urlpatterns = [
     # Portefeuilles (PRD §5.1.2) — le slug `name` est la clé du fonds côté API
     path("portefeuilles/", views.PortfolioListView.as_view(), name="admin_portfolio_list"),
     path("portefeuilles/nouveau/", views.PortfolioCreateView.as_view(), name="admin_portfolio_create"),
+    # Déployer un fonds (PRD §5.1.3, F5) : avant `<slug:slug>/`, « deployer » est un slug valide
+    path("portefeuilles/deployer/", views.PortfolioDeployView.as_view(), name="admin_portfolio_deploy"),
+    path(
+        "portefeuilles/deployer/<int:pk>/",
+        views.DeployStatusView.as_view(),
+        name="admin_portfolio_deploy_status",
+    ),
     path("portefeuilles/<slug:slug>/", views.PortfolioDetailView.as_view(), name="admin_portfolio_detail"),
     path(
         "portefeuilles/<slug:slug>/synchroniser/",

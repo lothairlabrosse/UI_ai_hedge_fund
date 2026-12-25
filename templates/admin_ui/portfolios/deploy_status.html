@@ -1,0 +1,19 @@
+{% extends "admin_ui/base.html" %}
+
+{% block title %}{{ page_title }} · {{ BRAND_NAME }}{% endblock %}
+{% block breadcrumb_current %}
+  <a href="{% url 'admin_portfolio_list' %}" class="hover:text-text">Portefeuilles</a>
+  <span class="text-muted" aria-hidden="true">/</span>
+  Déploiement
+{% endblock %}
+{% block page_title %}{{ page_title }}{% endblock %}
+{% block page_subtitle %}{{ page_subtitle }}{% endblock %}
+
+{% block admin_content %}
+  <div class="max-w-2xl space-y-4">
+    {% include "admin_ui/jobs/_deploy_card.html" %}
+    <p>
+      <a href="{% url 'admin_portfolio_list' %}" class="btn-ghost">Retour aux portefeuilles</a>
+    </p>
+  </div>
+{% endblock %}
